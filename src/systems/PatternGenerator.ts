@@ -1,0 +1,275 @@
+import { SPAWN_CONFIG, type Dimension, type HazardDimension } from '../config/constants';
+import {
+  OBSTACLE_PATTERNS,
+  type ObstaclePattern,
+  type PatternCategory,
+  type PatternIntensity,
+} from '../config/patterns';
+
+export interface PatternGeneratorOptions {
+  patterns?: readonly ObstaclePattern[];
+  seed?: number;
+}
+
+type LeadDimension = Dimension | 'NEUTRAL';
+
+const RECENT_ID_WINDOW = 14;
+const RECENT_CATEGORY_WINDOW = 4;
+const EARLY_RECOVERY_CHANCE_AFTER_HIGH = 0.15;
+
+// Slight weighting nudge so encounter distribution closely reflects
+// the 30% JUMP / 25% SWITCH / 35% COMBINATION / 10% RECOVERY design balance.
+const CATEGORY_BASE_WEIGHTS: Record<PatternCategory, number> = {
+  JUMP: 1.0,
+  SWITCH: 0.98,
+  COMBINATION: 1.24,
+  RECOVERY: 1.0,
+};
+
+export class PatternGenerator {
+  private readonly patterns: readonly ObstaclePattern[];
+  private readonly recoveryPatterns: readonly ObstaclePattern[];
+  private readonly actionPatterns: readonly ObstaclePattern[];
+  private rngState: number;
+
+  private lastPatternId: string | null = null;
+  private lastRecoveryId: string | null = null;
+  private lastIntensity: PatternIntensity | null = null;
+
+  private readonly recentIds: string[] = [];
+  private readonly recentCategories: PatternCategory[] = [];
+  private readonly recentLeadDimensions: LeadDimension[] = [];
+  private readonly selectionCounts = new Map<string, number>();
+
+  private patternsSinceRecovery = 0;
+  private nextRecoveryThreshold: number;
+
+  constructor(options: PatternGeneratorOptions = {}) {
+    this.patterns = options.patterns ?? OBSTACLE_PATTERNS;
+    this.recoveryPatterns = this.patterns.filter((p) => p.category === 'RECOVERY');
+    this.actionPatterns = this.patterns.filter((p) => p.category !== 'RECOVERY');
+
+    const initialSeed = options.seed ?? Date.now();
+    this.rngState = (initialSeed >>> 0) || 1;
+    this.nextRecoveryThreshold = this.pickRecoveryThreshold();
+  }
+
+  public nextPattern(): ObstaclePattern {
+    // Open runs with a fair, approachable LOW-intensity action pattern.
+    if (this.lastPatternId === null) {
+      const openers = this.actionPatterns.filter((p) => p.intensity === 'LOW');
+      const pool = openers.length > 0 ? openers : this.actionPatterns;
+      return this.commitSelection(this.pickWeighted(pool), false);
+    }
+
+    // Insert recovery corridors at varied intervals or probabilistically after intense sequences.
+    if (this.shouldInsertRecovery()) {
+      const recoveryPool = this.recoveryPatterns.filter(
+        (p) => p.id !== this.lastRecoveryId
+      );
+      const pool = recoveryPool.length > 0 ? recoveryPool : this.recoveryPatterns;
+      return this.commitSelection(this.pickWeighted(pool), true);
+    }
+
+    const candidates = this.selectActionCandidates();
+    return this.commitSelection(this.pickWeighted(candidates), false);
+  }
+
+  public reset(seed?: number): void {
+    if (seed !== undefined) {
+      this.rngState = (seed >>> 0) || 1;
+    }
+    this.lastPatternId = null;
+    this.lastRecoveryId = null;
+    this.lastIntensity = null;
+    this.recentIds.length = 0;
+    this.recentCategories.length = 0;
+    this.recentLeadDimensions.length = 0;
+    this.selectionCounts.clear();
+    this.patternsSinceRecovery = 0;
+    this.nextRecoveryThreshold = this.pickRecoveryThreshold();
+  }
+
+  private shouldInsertRecovery(): boolean {
+    if (this.recoveryPatterns.length === 0) {
+      return false;
+    }
+
+    if (this.patternsSinceRecovery >= this.nextRecoveryThreshold) {
+      return true;
+    }
+
+    if (
+      this.patternsSinceRecovery >= SPAWN_CONFIG.BREATHING_INTERVAL_MIN &&
+      this.lastIntensity === 'HIGH' &&
+      this.random() < EARLY_RECOVERY_CHANCE_AFTER_HIGH
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
+  private selectActionCandidates(): readonly ObstaclePattern[] {
+    const strict = this.actionPatterns.filter((p) => {
+      if (this.recentIds.includes(p.id)) {
+        return false;
+      }
+      if (this.lastIntensity === 'HIGH' && p.intensity === 'HIGH') {
+        return false;
+      }
+      return true;
+    });
+
+    if (strict.length > 0) {
+      return strict;
+    }
+
+    const relaxedHistory = this.actionPatterns.filter((p) => {
+      if (p.id === this.lastPatternId) {
+        return false;
+      }
+      if (this.lastIntensity === 'HIGH' && p.intensity === 'HIGH') {
+        return false;
+      }
+      return true;
+    });
+
+    if (relaxedHistory.length > 0) {
+      return relaxedHistory;
+    }
+
+    const nonConsecutive = this.actionPatterns.filter((p) => p.id !== this.lastPatternId);
+    return nonConsecutive.length > 0 ? nonConsecutive : this.patterns;
+  }
+
+  private pickWeighted(candidates: readonly ObstaclePattern[]): ObstaclePattern {
+    if (candidates.length === 1) {
+      return candidates[0] as ObstaclePattern;
+    }
+
+    let totalWeight = 0;
+    const weights = new Array<number>(candidates.length);
+
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i] as ObstaclePattern;
+      const w = this.computeWeight(candidate);
+      weights[i] = w;
+      totalWeight += w;
+    }
+
+    if (totalWeight <= 0) {
+      const fallbackIndex = Math.floor(this.random() * candidates.length);
+      return candidates[fallbackIndex] as ObstaclePattern;
+    }
+
+    let threshold = this.random() * totalWeight;
+    for (let i = 0; i < candidates.length; i++) {
+      threshold -= weights[i] as number;
+      if (threshold <= 0) {
+        return candidates[i] as ObstaclePattern;
+      }
+    }
+
+    return candidates[candidates.length - 1] as ObstaclePattern;
+  }
+
+  private computeWeight(pattern: ObstaclePattern): number {
+    let weight = (pattern.weight ?? 1) * CATEGORY_BASE_WEIGHTS[pattern.category];
+
+    // Favor under-used patterns over long runs without forcing a deterministic cycle.
+    const count = this.selectionCounts.get(pattern.id) ?? 0;
+    weight /= 1 + count * 0.25;
+
+    // Softly discourage repeating the same category back-to-back while avoiding rigid alternation.
+    const lastCategory = this.recentCategories[this.recentCategories.length - 1];
+    if (pattern.category === lastCategory) {
+      weight *= 0.22;
+    } else if (this.recentCategories.includes(pattern.category)) {
+      weight *= 0.6;
+    } else {
+      weight *= 1.25;
+    }
+
+    // Balance opening dimension if two consecutive patterns opened on the same dimension.
+    const leadDimension = this.getLeadDimension(pattern);
+    const len = this.recentLeadDimensions.length;
+    if (
+      leadDimension !== 'NEUTRAL' &&
+      len >= 2 &&
+      this.recentLeadDimensions[len - 1] === leadDimension &&
+      this.recentLeadDimensions[len - 2] === leadDimension
+    ) {
+      weight *= 0.45;
+    }
+
+    return weight;
+  }
+
+  private getLeadDimension(pattern: ObstaclePattern): LeadDimension {
+    let earliestOffset = Infinity;
+    let lead: LeadDimension = 'NEUTRAL';
+
+    for (const h of pattern.hazards) {
+      const hDim: HazardDimension = h.dimension;
+      if (hDim !== 'SHARED' && h.offsetX < earliestOffset) {
+        earliestOffset = h.offsetX;
+        lead = hDim;
+      }
+    }
+
+    for (const p of pattern.platforms) {
+      if (p.offsetX < earliestOffset) {
+        earliestOffset = p.offsetX;
+        lead = p.dimension;
+      }
+    }
+
+    return lead;
+  }
+
+  private commitSelection(pattern: ObstaclePattern, isRecovery: boolean): ObstaclePattern {
+    this.lastPatternId = pattern.id;
+    this.lastIntensity = pattern.intensity;
+    this.selectionCounts.set(pattern.id, (this.selectionCounts.get(pattern.id) ?? 0) + 1);
+
+    if (isRecovery) {
+      this.lastRecoveryId = pattern.id;
+      this.patternsSinceRecovery = 0;
+      this.nextRecoveryThreshold = this.pickRecoveryThreshold();
+    } else {
+      this.patternsSinceRecovery += 1;
+
+      this.recentIds.push(pattern.id);
+      if (this.recentIds.length > RECENT_ID_WINDOW) {
+        this.recentIds.shift();
+      }
+
+      this.recentCategories.push(pattern.category);
+      if (this.recentCategories.length > RECENT_CATEGORY_WINDOW) {
+        this.recentCategories.shift();
+      }
+
+      this.recentLeadDimensions.push(this.getLeadDimension(pattern));
+      if (this.recentLeadDimensions.length > 3) {
+        this.recentLeadDimensions.shift();
+      }
+    }
+
+    return pattern;
+  }
+
+  private pickRecoveryThreshold(): number {
+    const min = SPAWN_CONFIG.BREATHING_INTERVAL_MIN;
+    const max = SPAWN_CONFIG.BREATHING_INTERVAL_MAX;
+    return min + Math.floor(this.random() * (max - min + 1));
+  }
+
+  /** Mulberry32 deterministic PRNG in [0, 1). */
+  private random(): number {
+    this.rngState = (this.rngState + 0x6d2b79f5) | 0;
+    let t = Math.imul(this.rngState ^ (this.rngState >>> 15), 1 | this.rngState);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+}
