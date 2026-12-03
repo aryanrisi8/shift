@@ -152,6 +152,27 @@ export class ObstacleSpawner {
     return this.scrollSpeed;
   }
 
+  public forEachNewlyClearedActiveHazard(
+    playerLeftX: number,
+    visited: WeakSet<DimensionHazard>,
+    cb: (x: number, y: number, color: number) => void
+  ): void {
+    for (let i = 0; i < this.activeHazards.length; i += 1) {
+      const hazard = this.activeHazards[i]!;
+      if (!hazard.isDimensionActive() || visited.has(hazard)) {
+        continue;
+      }
+      const rightEdge = hazard.x + hazard.width / 2;
+      if (rightEdge < playerLeftX) {
+        visited.add(hazard);
+        const dim = hazard.getDimension();
+        const color =
+          dim === 'BLUE' ? 0x00f0ff : dim === 'ORANGE' ? 0xff9d2e : 0xff5c77;
+        cb(rightEdge, hazard.y, color);
+      }
+    }
+  }
+
   public getEffectivePatternGapPx(): number {
     return Math.max(
       SPAWN_CONFIG.MIN_PATTERN_GAP_PX,

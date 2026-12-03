@@ -48,6 +48,7 @@ const BUFF_THEMES: Record<ActiveBuffType, BuffTheme> = {
 const BAR_MAX_WIDTH = 166;
 
 export class BuffHud {
+  private readonly scene: Phaser.Scene;
   private readonly container: Phaser.GameObjects.Container;
   private readonly cardBg: Phaser.GameObjects.Rectangle;
   private readonly icon: Phaser.GameObjects.Image;
@@ -56,10 +57,12 @@ export class BuffHud {
   private readonly barTrack: Phaser.GameObjects.Rectangle;
   private readonly barFill: Phaser.GameObjects.Rectangle;
 
+  private pulseTween?: Phaser.Tweens.Tween;
   private lastVisualKey = '';
   private destroyed = false;
 
   constructor(scene: Phaser.Scene) {
+    this.scene = scene;
     const rightX = GAME_CONFIG.WIDTH - 18;
     const width = 184;
     const height = 40;
@@ -69,6 +72,9 @@ export class BuffHud {
     const centerY = topY + height / 2;
 
     this.container = scene.add.container(0, 0).setDepth(20);
+    if (typeof this.container.setScrollFactor === 'function') {
+      this.container.setScrollFactor(0);
+    }
 
     this.cardBg = scene.add
       .rectangle(centerX, centerY, width, height, 0x0a1326, 0.85)
@@ -127,6 +133,7 @@ export class BuffHud {
     const reviveMs = buffManager.getReviveProtectionRemainingMs();
 
     const pending = Boolean(timed?.pendingExpiration);
+    const lowTimed = Boolean(timed && !pending && timed.remainingMs <= 1200);
 
     // Update smooth bar width first using exact BuffManager time without touching text needlessly.
     if (timed) {
@@ -138,11 +145,18 @@ export class BuffHud {
         const ratio = Math.max(0, Math.min(1, timed.remainingMs / timed.totalMs));
         this.barFill.width = Math.max(2, BAR_MAX_WIDTH * ratio);
       }
+      if (lowTimed || pending) {
+        const pulseA = 0.55 + 0.45 * Math.sin((this.scene?.time?.now ?? 0) * 0.02);
+        this.barFill.setAlpha(pulseA);
+      } else {
+        this.barFill.setAlpha(1);
+      }
     } else if (active === null && reviveMs > 0) {
       const ratio = Math.max(0, Math.min(1, reviveMs / 3000));
       this.barTrack.setVisible(true);
       this.barFill.setVisible(true);
       this.barFill.width = Math.max(2, BAR_MAX_WIDTH * ratio);
+      this.barFill.setAlpha(1);
     } else {
       this.barTrack.setVisible(false);
       this.barFill.setVisible(false);
@@ -198,6 +212,26 @@ export class BuffHud {
     }
   }
 
+  public pulseActivation(): void {
+    if (this.destroyed || !this.scene?.tweens || !this.container.scene) {
+      return;
+    }
+    this.pulseTween?.stop();
+    if (typeof this.cardBg.setScale === 'function') {
+      this.cardBg.setScale(1.04, 1.08);
+      this.pulseTween = this.scene.tweens.add({
+        targets: this.cardBg,
+        scaleX: 1,
+        scaleY: 1,
+        duration: 160,
+        ease: 'Cubic.easeOut',
+        onComplete: () => {
+          this.pulseTween = undefined;
+        },
+      });
+    }
+  }
+
   public setVisible(visible: boolean): void {
     this.container.setVisible(visible);
     if (visible) {
@@ -210,6 +244,8 @@ export class BuffHud {
       return;
     }
     this.destroyed = true;
+    this.pulseTween?.stop();
+    this.pulseTween = undefined;
     if (this.container.scene) {
       this.container.destroy(true);
     }

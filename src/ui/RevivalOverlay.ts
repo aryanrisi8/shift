@@ -13,6 +13,7 @@ export interface RevivalPromptData {
 }
 
 export class RevivalOverlay {
+  private readonly scene: Phaser.Scene;
   private readonly container: Phaser.GameObjects.Container;
   private readonly scrim: Phaser.GameObjects.Rectangle;
   private readonly heartsValueText: Phaser.GameObjects.Text;
@@ -24,6 +25,7 @@ export class RevivalOverlay {
   private readonly endRunButtonText: Phaser.GameObjects.Text;
   private readonly onRevive: () => void;
   private readonly onEndRun: () => void;
+  private showTween?: Phaser.Tweens.Tween;
   private destroyed = false;
 
   constructor(
@@ -31,6 +33,7 @@ export class RevivalOverlay {
     onRevive: () => void,
     onEndRun: () => void
   ) {
+    this.scene = scene;
     this.onRevive = onRevive;
     this.onEndRun = onEndRun;
 
@@ -40,6 +43,9 @@ export class RevivalOverlay {
     const orange = DIMENSION_PALETTES.ORANGE;
 
     this.container = scene.add.container(0, 0).setDepth(52).setVisible(false);
+    if (typeof this.container.setScrollFactor === 'function') {
+      this.container.setScrollFactor(0);
+    }
 
     this.scrim = scene.add
       .rectangle(cx, cy, GAME_CONFIG.WIDTH, GAME_CONFIG.HEIGHT, 0x050914, 0.84)
@@ -203,10 +209,25 @@ export class RevivalOverlay {
     this.scrim.setInteractive();
     this.reviveButtonBg.setInteractive({ useHandCursor: true });
     this.endRunButtonBg.setInteractive({ useHandCursor: true });
+    this.showTween?.stop();
     this.container.setVisible(true);
+    if (this.scene?.tweens && typeof this.container.setAlpha === 'function') {
+      this.container.setAlpha(0);
+      this.showTween = this.scene.tweens.add({
+        targets: this.container,
+        alpha: 1,
+        duration: 160,
+        ease: 'Cubic.easeOut',
+        onComplete: () => {
+          this.showTween = undefined;
+        },
+      });
+    }
   }
 
   public hide(): void {
+    this.showTween?.stop();
+    this.showTween = undefined;
     this.container.setVisible(false);
     if (this.reviveButtonBg.scene) {
       this.reviveButtonBg.disableInteractive();
@@ -224,6 +245,8 @@ export class RevivalOverlay {
       return;
     }
     this.destroyed = true;
+    this.showTween?.stop();
+    this.showTween = undefined;
 
     if (this.reviveButtonBg.scene) {
       this.reviveButtonBg.off('pointerover', this.handleReviveOver, this);
@@ -253,11 +276,19 @@ export class RevivalOverlay {
   private handleReviveOver(): void {
     this.reviveButtonBg.setFillStyle(0x14446b, 1);
     this.reviveButtonText.setColor(DIMENSION_PALETTES.BLUE.accentHex);
+    if (typeof this.reviveButtonBg.setScale === 'function') {
+      this.reviveButtonBg.setScale(1.03);
+      this.reviveButtonText.setScale(1.03);
+    }
   }
 
   private handleReviveOut(): void {
     this.reviveButtonBg.setFillStyle(0x0d2b45, 1);
     this.reviveButtonText.setColor('#e6ffff');
+    if (typeof this.reviveButtonBg.setScale === 'function') {
+      this.reviveButtonBg.setScale(1);
+      this.reviveButtonText.setScale(1);
+    }
   }
 
   private handleReviveDown(): void {
@@ -271,11 +302,19 @@ export class RevivalOverlay {
   private handleEndRunOver(): void {
     this.endRunButtonBg.setFillStyle(0x472110, 1);
     this.endRunButtonText.setColor(DIMENSION_PALETTES.ORANGE.accentHex);
+    if (typeof this.endRunButtonBg.setScale === 'function') {
+      this.endRunButtonBg.setScale(1.03);
+      this.endRunButtonText.setScale(1.03);
+    }
   }
 
   private handleEndRunOut(): void {
     this.endRunButtonBg.setFillStyle(0x26120a, 1);
     this.endRunButtonText.setColor('#ffe0b2');
+    if (typeof this.endRunButtonBg.setScale === 'function') {
+      this.endRunButtonBg.setScale(1);
+      this.endRunButtonText.setScale(1);
+    }
   }
 
   private handleEndRunDown(): void {

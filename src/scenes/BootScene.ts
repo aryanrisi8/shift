@@ -27,7 +27,7 @@ export class BootScene extends Phaser.Scene {
     this.createPlayerAuraTextures();
     this.createParticleTexture();
 
-    this.scene.start(SCENE_KEYS.GAME);
+    this.scene.start(SCENE_KEYS.MENU);
   }
 
   private createPlayerTexture(): void {

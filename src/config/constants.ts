@@ -97,6 +97,7 @@ export const DIFFICULTY_CONFIG = {
 export const STORAGE_KEYS = {
   BEST_DISTANCE: 'shift_best_distance',
   HEARTS: 'shift_hearts',
+  SETTINGS: 'shift_settings',
 } as const;
 
 export const HEART_CONFIG = {
@@ -260,5 +261,6 @@ export const TEXTURE_KEYS = {
 
 export const SCENE_KEYS = {
   BOOT: 'BootScene',
+  MENU: 'MenuScene',
   GAME: 'GameScene',
 } as const;
