@@ -6,6 +6,7 @@ export type ActiveBuffType =
   | 'MULTIPLIER_2X'
   | 'WINGS';
 export type CollectibleType = 'HEART' | ActiveBuffType | 'MYSTERY';
+export type DifficultyPhase = 'LEARNING' | 'BUILDING' | 'CHALLENGING' | 'MASTERY';
 
 export const GAME_CONFIG = {
   WIDTH: 960,
@@ -73,6 +74,26 @@ export const SCORE_CONFIG = {
   REVIVE_INPUT_DELAY_MS: 280,
 } as const;
 
+export const DIFFICULTY_CONFIG = {
+  BASE_SCROLL_SPEED: PLAYER_CONFIG.HORIZONTAL_SPEED,
+  MAX_SCROLL_SPEED: 440,
+  SPEED_QUANTIZE_STEP: 10,
+  MIN_PATTERN_GAP_TIME_SEC: SPAWN_CONFIG.MIN_PATTERN_GAP_PX / PLAYER_CONFIG.HORIZONTAL_SPEED,
+  PHASE_THRESHOLDS_METRES: {
+    LEARNING: 0,
+    BUILDING: 500,
+    CHALLENGING: 1500,
+    MASTERY: 3000,
+  },
+  SPEED_CURVE_POINTS: [
+    { distanceMetres: 0, speed: 340 },
+    { distanceMetres: 500, speed: 360 },
+    { distanceMetres: 1500, speed: 390 },
+    { distanceMetres: 3000, speed: 420 },
+    { distanceMetres: 4500, speed: 440 },
+  ],
+} as const;
+
 export const STORAGE_KEYS = {
   BEST_DISTANCE: 'shift_best_distance',
   HEARTS: 'shift_hearts',
@@ -87,10 +108,7 @@ export const BUFF_CONFIG = {
   INVINCIBILITY_DURATION_MS: 6000,
   REVIVE_INVINCIBILITY_DURATION_MS: 3000,
   MULTIPLIER_2X_DURATION_MS: 12000,
-  WINGS_RESCUE_TRIGGER_DEPTH_PX: 44,
-  WINGS_RESCUE_CRUISE_OFFSET_Y: 64,
-  WINGS_RESCUE_MIN_GLIDE_MS: 340,
-  WINGS_RESCUE_MAX_MS: 1500,
+  SAFE_EXPIRATION_LOOKAHEAD_SEC: 1.5,
   MYSTERY_WEIGHTS: {
     SHIELD: 0.6,
     MULTIPLIER_2X: 0.35,

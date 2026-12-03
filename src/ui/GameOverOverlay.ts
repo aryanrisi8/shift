@@ -7,6 +7,7 @@ import {
 import type { FinalScoreResult } from '../systems/ScoreManager';
 
 export class GameOverOverlay {
+  private readonly scene: Phaser.Scene;
   private readonly container: Phaser.GameObjects.Container;
   private readonly scrim: Phaser.GameObjects.Rectangle;
   private readonly distanceValueText: Phaser.GameObjects.Text;
@@ -15,9 +16,12 @@ export class GameOverOverlay {
   private readonly restartButtonBg: Phaser.GameObjects.Rectangle;
   private readonly restartButtonText: Phaser.GameObjects.Text;
   private readonly onRestart: () => void;
+  private isPressed = false;
+  private restartTriggered = false;
   private destroyed = false;
 
   constructor(scene: Phaser.Scene, onRestart: () => void) {
+    this.scene = scene;
     this.onRestart = onRestart;
 
     const cx = GAME_CONFIG.WIDTH / 2;
@@ -25,12 +29,13 @@ export class GameOverOverlay {
     const blue = DIMENSION_PALETTES.BLUE;
     const orange = DIMENSION_PALETTES.ORANGE;
 
-    this.container = scene.add.container(0, 0).setDepth(50).setVisible(false);
+    this.container = scene.add.container(0, 0).setDepth(55).setVisible(false);
 
     // Block pointer interaction with underlying scene elements while Game Over is visible.
     this.scrim = scene.add
       .rectangle(cx, cy, GAME_CONFIG.WIDTH, GAME_CONFIG.HEIGHT, 0x050914, 0.84)
       .setInteractive();
+    this.scrim.disableInteractive();
 
     const panelWidth = 460;
     const panelHeight = 368;
@@ -116,6 +121,7 @@ export class GameOverOverlay {
       .rectangle(cx, cy + 112, 210, 44, 0x0d2140, 1)
       .setStrokeStyle(2, blue.accent, 1)
       .setInteractive({ useHandCursor: true });
+    this.restartButtonBg.disableInteractive();
 
     this.restartButtonText = scene.add
       .text(cx, cy + 112, 'RESTART', {
@@ -138,6 +144,7 @@ export class GameOverOverlay {
     this.restartButtonBg.on('pointerout', this.handleButtonOut, this);
     this.restartButtonBg.on('pointerdown', this.handleButtonDown, this);
     this.restartButtonBg.on('pointerup', this.handleButtonUp, this);
+    this.scene.input.on('pointerup', this.handleScenePointerUp, this);
 
     this.container.add([
       this.scrim,
@@ -157,11 +164,33 @@ export class GameOverOverlay {
   }
 
   public show(result: FinalScoreResult): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.isPressed = false;
+    this.restartTriggered = false;
     this.distanceValueText.setText(`${result.finalDistance} m`);
     this.bestValueText.setText(`${result.bestDistance} m`);
     this.newRecordText.setVisible(result.isNewRecord);
     this.handleButtonOut();
+    this.scrim.setInteractive();
+    this.restartButtonBg.setInteractive({ useHandCursor: true });
     this.container.setVisible(true);
+  }
+
+  public hide(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.isPressed = false;
+    this.restartTriggered = false;
+    this.container.setVisible(false);
+    if (this.restartButtonBg.scene) {
+      this.restartButtonBg.disableInteractive();
+    }
+    if (this.scrim.scene) {
+      this.scrim.disableInteractive();
+    }
   }
 
   public destroy(): void {
@@ -169,6 +198,11 @@ export class GameOverOverlay {
       return;
     }
     this.destroyed = true;
+    this.isPressed = false;
+
+    if (this.scene?.input) {
+      this.scene.input.off('pointerup', this.handleScenePointerUp, this);
+    }
 
     if (this.restartButtonBg.scene) {
       this.restartButtonBg.off('pointerover', this.handleButtonOver, this);
@@ -198,10 +232,37 @@ export class GameOverOverlay {
   }
 
   private handleButtonDown(): void {
+    this.isPressed = true;
     this.restartButtonBg.setFillStyle(0x1a467a, 1);
   }
 
   private handleButtonUp(): void {
+    this.isPressed = false;
+    this.triggerRestart();
+  }
+
+  private handleScenePointerUp(pointer: Phaser.Input.Pointer): void {
+    if (!this.isPressed || this.destroyed || !this.container.visible) {
+      return;
+    }
+    this.isPressed = false;
+    const halfW = this.restartButtonBg.width / 2 + 18;
+    const halfH = this.restartButtonBg.height / 2 + 18;
+    if (
+      Math.abs(pointer.x - this.restartButtonBg.x) <= halfW &&
+      Math.abs(pointer.y - this.restartButtonBg.y) <= halfH
+    ) {
+      this.triggerRestart();
+    } else {
+      this.handleButtonOut();
+    }
+  }
+
+  private triggerRestart(): void {
+    if (this.destroyed || this.restartTriggered) {
+      return;
+    }
+    this.restartTriggered = true;
     this.onRestart();
   }
 }

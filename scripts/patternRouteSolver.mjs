@@ -13,7 +13,7 @@ export function evaluatePatternRoutes(pattern, constants, options = {}) {
     HAZARD_FORMATIONS,
   } = constants;
 
-  const VX = PLAYER_CONFIG.HORIZONTAL_SPEED; // 340
+  const VX = options.scrollSpeed ?? PLAYER_CONFIG.HORIZONTAL_SPEED; // 340 base
   const V0 = PLAYER_CONFIG.JUMP_VELOCITY;    // -570
   const G = PHYSICS_CONFIG.GRAVITY_Y;        // 1500
   const PW = PLAYER_CONFIG.WIDTH;            // 32
@@ -30,8 +30,14 @@ export function evaluatePatternRoutes(pattern, constants, options = {}) {
 
   const dt = options.dt ?? 1 / 60;
   const dx = VX * dt;
-  const startX = options.startX ?? -120;
-  const goalX = pattern.width + (options.exitMarginX ?? 90);
+  const speedRatio = VX / PLAYER_CONFIG.HORIZONTAL_SPEED;
+  const startX =
+    options.startX ??
+    (options.scrollSpeed !== undefined ? -Math.round(165 * speedRatio) : -120);
+  const exitMargin =
+    options.exitMarginX ??
+    (options.scrollSpeed !== undefined ? Math.round(165 * speedRatio) : 90);
+  const goalX = pattern.width + exitMargin;
 
   // Build ground spans covering [startX - 40, goalX + 160] around pattern gaps.
   const sortedGaps = [...(pattern.gaps ?? [])].sort((a, b) => a.offsetX - b.offsetX);
@@ -59,7 +65,7 @@ export function evaluatePatternRoutes(pattern, constants, options = {}) {
   });
 
   const hazards = pattern.hazards.map((h) => {
-    const w = HAZARD_FORMATIONS[h.formation ?? 'SINGLE'];
+    const w = h.width ?? HAZARD_FORMATIONS[h.formation ?? 'SINGLE'];
     let leftVisual;
     let baseY;
     if (h.platformIndex !== undefined) {

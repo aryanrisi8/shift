@@ -97,6 +97,7 @@ function loadTsModule(relPath, cache = {}) {
 const cache = {};
 const constants = loadTsModule('src/config/constants.ts', cache);
 const { OBSTACLE_PATTERNS } = loadTsModule('src/config/patterns.ts', cache);
+const { resolvePatternGeometryForSpeed } = loadTsModule('src/config/patternGeometry.ts', cache);
 const { PatternGenerator } = loadTsModule('src/systems/PatternGenerator.ts', cache);
 const { DimensionHazard } = loadTsModule('src/entities/DimensionHazard.ts', cache);
 
@@ -795,7 +796,9 @@ for (const seed of seeds) {
       const prevG = prev.hazards.filter((h) => h.platformIndex === undefined);
       const curG = pat.hazards.filter((h) => h.platformIndex === undefined);
       if (prevG.length > 0 && curG.length > 0) {
-        const lastEnd = Math.max(...prevG.map((h) => h.offsetX + HAZARD_FORMATIONS[h.formation ?? 'SINGLE']));
+        const lastEnd = Math.max(
+          ...prevG.map((h) => h.offsetX + (h.width ?? HAZARD_FORMATIONS[h.formation ?? 'SINGLE']))
+        );
         const firstStart = Math.min(...curG.map((h) => h.offsetX));
         const gap = prev.width - lastEnd + SPAWN_CONFIG.MIN_PATTERN_GAP_PX + firstStart;
         if (gap < 240) boundaryGapViolations++;
@@ -844,7 +847,62 @@ for (const seed of seeds) {
   }
 }
 
-console.log(JSON.stringify({ stats, simResults, errors }, null, 2));
+// 6. Validate speed-responsive generated geometry & route solver across all 5 speed checkpoints
+const speedCheckpointStats = {};
+for (const speed of [340, 360, 390, 420, 440]) {
+  let passCount = 0;
+  let scaledPatternCount = 0;
+  for (const basePat of OBSTACLE_PATTERNS) {
+    const resolved = resolvePatternGeometryForSpeed(basePat, speed);
+    if (resolved !== basePat) scaledPatternCount += 1;
+
+    // Ground items & platforms must remain cleanly bounded with zero overlaps
+    const groundSpans = [];
+    for (let hi = 0; hi < resolved.hazards.length; hi++) {
+      const h = resolved.hazards[hi];
+      const hw = h.width ?? HAZARD_FORMATIONS[h.formation ?? 'SINGLE'];
+      if (h.platformIndex !== undefined) {
+        const host = resolved.platforms[h.platformIndex];
+        if (!host || h.offsetX < 0 || h.offsetX + hw > host.width) {
+          errors.push(`[${resolved.id}@${speed}] Platform hazard ${hi} outside host width`);
+        }
+      } else {
+        if (h.offsetX < 0 || h.offsetX + hw > resolved.width) {
+          errors.push(`[${resolved.id}@${speed}] Ground hazard ${hi} outside pattern width`);
+        }
+        groundSpans.push({ start: h.offsetX, end: h.offsetX + hw });
+      }
+    }
+    for (const g of resolved.gaps ?? []) {
+      if (g.offsetX < 0 || g.offsetX + g.width > resolved.width) {
+        errors.push(`[${resolved.id}@${speed}] Ground gap outside pattern width`);
+      }
+      groundSpans.push({ start: g.offsetX, end: g.offsetX + g.width });
+    }
+    groundSpans.sort((a, b) => a.start - b.start);
+    for (let k = 1; k < groundSpans.length; k++) {
+      if (groundSpans[k].start < groundSpans[k - 1].end) {
+        errors.push(`[${resolved.id}@${speed}] Overlapping ground hazards/gaps`);
+      }
+    }
+
+    const routeAtSpeed = evaluatePatternRoutes(resolved, constants, {
+      scrollSpeed: speed,
+      hazardMarginPx: 5,
+      extraCooldownMs: 45,
+      minDwellSteps: 3,
+      edgeMarginPx: 6,
+    });
+    if (!routeAtSpeed.passable) {
+      errors.push(`[${resolved.id}@${speed}] Scaled route failed solver (BLUE:${routeAtSpeed.fromBlue.failedAtX}, ORANGE:${routeAtSpeed.fromOrange.failedAtX})`);
+    } else {
+      passCount += 1;
+    }
+  }
+  speedCheckpointStats[speed] = { passCount, scaledPatternCount };
+}
+
+console.log(JSON.stringify({ stats, speedCheckpointStats, simResults, errors }, null, 2));
 
 if (errors.length > 0) {
   process.exit(1);

@@ -44,6 +44,7 @@ export class RevivalOverlay {
     this.scrim = scene.add
       .rectangle(cx, cy, GAME_CONFIG.WIDTH, GAME_CONFIG.HEIGHT, 0x050914, 0.84)
       .setInteractive();
+    this.scrim.disableInteractive();
 
     const panelWidth = 490;
     const panelHeight = 356;
@@ -121,6 +122,7 @@ export class RevivalOverlay {
       .rectangle(cx - 110, cy + 92, 196, 48, 0x0d2b45, 1)
       .setStrokeStyle(2, blue.accent, 1)
       .setInteractive({ useHandCursor: true });
+    this.reviveButtonBg.disableInteractive();
 
     this.reviveButtonText = scene.add
       .text(cx - 110, cy + 92, 'REVIVE (-1 ♥)', {
@@ -135,6 +137,7 @@ export class RevivalOverlay {
       .rectangle(cx + 110, cy + 92, 196, 48, 0x26120a, 1)
       .setStrokeStyle(2, orange.accent, 0.9)
       .setInteractive({ useHandCursor: true });
+    this.endRunButtonBg.disableInteractive();
 
     this.endRunButtonText = scene.add
       .text(cx + 110, cy + 92, 'END RUN', {
@@ -197,11 +200,23 @@ export class RevivalOverlay {
 
     this.handleReviveOut();
     this.handleEndRunOut();
+    this.scrim.setInteractive();
+    this.reviveButtonBg.setInteractive({ useHandCursor: true });
+    this.endRunButtonBg.setInteractive({ useHandCursor: true });
     this.container.setVisible(true);
   }
 
   public hide(): void {
     this.container.setVisible(false);
+    if (this.reviveButtonBg.scene) {
+      this.reviveButtonBg.disableInteractive();
+    }
+    if (this.endRunButtonBg.scene) {
+      this.endRunButtonBg.disableInteractive();
+    }
+    if (this.scrim.scene) {
+      this.scrim.disableInteractive();
+    }
   }
 
   public destroy(): void {

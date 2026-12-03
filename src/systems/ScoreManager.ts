@@ -11,6 +11,7 @@ export interface FinalScoreResult {
 
 export class ScoreManager {
   private readonly storage: StorageLike | null;
+  private actualWorldPixels = 0;
   private distancePixels = 0;
   private bestDistance = 0;
   private locked = false;
@@ -20,18 +21,40 @@ export class ScoreManager {
     this.bestDistance = this.loadBestDistance();
   }
 
-  public addDistancePixels(deltaPixels: number): void {
-    if (this.locked || deltaPixels <= 0 || !Number.isFinite(deltaPixels)) {
+  public addDistancePixels(worldDeltaPixels: number, scoreMultiplier = 1): void {
+    if (
+      this.locked ||
+      worldDeltaPixels <= 0 ||
+      !Number.isFinite(worldDeltaPixels) ||
+      !Number.isFinite(scoreMultiplier) ||
+      scoreMultiplier <= 0
+    ) {
       return;
     }
-    this.distancePixels += deltaPixels;
+
+    // Actual distance drives difficulty/speed/phases and is never multiplied.
+    this.actualWorldPixels += worldDeltaPixels;
+    // Scoring distance drives displayed distance and best-score persistence.
+    this.distancePixels += worldDeltaPixels * scoreMultiplier;
   }
 
   public setDistanceMetres(metres: number): void {
     if (this.locked || !Number.isFinite(metres)) {
       return;
     }
-    this.distancePixels = Math.max(0, metres) * SCORE_CONFIG.PIXELS_PER_METRE;
+    const pixels = Math.max(0, metres) * SCORE_CONFIG.PIXELS_PER_METRE;
+    this.actualWorldPixels = pixels;
+    this.distancePixels = pixels;
+  }
+
+  public reset(): void {
+    this.actualWorldPixels = 0;
+    this.distancePixels = 0;
+    this.locked = false;
+  }
+
+  public getActualWorldDistanceMetres(): number {
+    return Math.floor(this.actualWorldPixels / SCORE_CONFIG.PIXELS_PER_METRE);
   }
 
   public getDistanceMetres(): number {

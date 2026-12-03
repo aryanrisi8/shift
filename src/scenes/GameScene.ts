@@ -1,6 +1,5 @@
 import Phaser from 'phaser';
 import {
-  BUFF_CONFIG,
   COLORS,
   DIMENSION_CONFIG,
   DIMENSION_PALETTES,
@@ -12,12 +11,14 @@ import {
   TEXTURE_KEYS,
   WORLD_CONFIG,
   type ActiveBuffType,
+  type DifficultyPhase,
   type Dimension,
 } from '../config/constants';
 import { Collectible } from '../entities/Collectible';
 import { DimensionHazard } from '../entities/DimensionHazard';
 import { Player } from '../entities/Player';
 import { BuffManager, type AppliedBuffOutcome } from '../systems/BuffManager';
+import { DifficultyManager } from '../systems/DifficultyManager';
 import {
   DimensionManager,
   type DimensionChangeEvent,
@@ -35,6 +36,7 @@ type RunState = 'PLAYING' | 'REVIVAL_PROMPT' | 'GAME_OVER';
 
 export class GameScene extends Phaser.Scene {
   private dimensionManager!: DimensionManager;
+  private difficultyManager!: DifficultyManager;
   private patternGenerator!: PatternGenerator;
   private obstacleSpawner!: ObstacleSpawner;
   private scoreManager!: ScoreManager;
@@ -45,6 +47,7 @@ export class GameScene extends Phaser.Scene {
   private unsubscribeDimension?: () => void;
 
   private player!: Player;
+  private gapProtectionZone!: Phaser.GameObjects.Zone;
   private horizonStrip!: Phaser.GameObjects.Rectangle;
   private pitAbyss!: Phaser.GameObjects.Rectangle;
   private farGrid!: Phaser.GameObjects.TileSprite;
@@ -59,6 +62,7 @@ export class GameScene extends Phaser.Scene {
   private dimensionLabel!: Phaser.GameObjects.Text;
   private controlsHintText!: Phaser.GameObjects.Text;
   private heartsHudText!: Phaser.GameObjects.Text;
+  private phaseHudText!: Phaser.GameObjects.Text;
   private distanceText!: Phaser.GameObjects.Text;
   private bestDistanceText!: Phaser.GameObjects.Text;
   private buffHud!: BuffHud;
@@ -69,6 +73,7 @@ export class GameScene extends Phaser.Scene {
   private lastDebugSignature = '';
   private lastDisplayedDistance = -1;
   private lastHeartsSignature = '';
+  private lastDisplayedPhase: DifficultyPhase | '' = '';
 
   private absorbedShieldHazards = new WeakSet<DimensionHazard>();
 
@@ -89,24 +94,35 @@ export class GameScene extends Phaser.Scene {
   private bgTween?: Phaser.Tweens.Tween;
   private overlayTween?: Phaser.Tweens.Tween;
   private testingMode?: TestingModeController;
+  private sceneGeneration = 0;
+  private lastUpdateDurationMs = 0;
+  private maxUpdateDurationMs = 0;
 
   constructor() {
     super({ key: SCENE_KEYS.GAME });
   }
 
   public create(): void {
+    const mountGeneration = ++this.sceneGeneration;
     this.runState = 'PLAYING';
     this.isRestarting = false;
     this.hasShutdown = false;
     this.promptEnteredAtMs = -Infinity;
     this.gameOverAtMs = -Infinity;
+    this.lastUpdateDurationMs = 0;
+    this.maxUpdateDurationMs = 0;
+    this.input.enabled = true;
     this.lastDebugSignature = '';
     this.lastDisplayedDistance = -1;
     this.lastHeartsSignature = '';
+    this.lastDisplayedPhase = '';
     this.absorbedShieldHazards = new WeakSet<DimensionHazard>();
 
     this.dimensionManager = new DimensionManager(DIMENSION_CONFIG.INITIAL_DIMENSION);
     this.scoreManager = new ScoreManager();
+    this.difficultyManager = new DifficultyManager(
+      this.scoreManager.getActualWorldDistanceMetres()
+    );
     this.buffManager = new BuffManager();
     this.heartInventory = new HeartInventory();
 
@@ -132,15 +148,17 @@ export class GameScene extends Phaser.Scene {
 
     if (import.meta.env.DEV) {
       void import('../dev/TestingMode').then(({ mountTestingMode }) => {
-        if (this.hasShutdown) {
+        if (this.hasShutdown || mountGeneration !== this.sceneGeneration) {
           return;
         }
+        this.testingMode?.destroy();
         this.testingMode = mountTestingMode({
           getRunState: () => this.runState,
           getDimension: () => this.dimensionManager.getActiveDimension(),
           player: this.player,
           obstacleSpawner: this.obstacleSpawner,
           scoreManager: this.scoreManager,
+          difficultyManager: this.difficultyManager,
           buffManager: this.buffManager,
           heartInventory: this.heartInventory,
           applyBuffOutcome: (outcome) => this.handleAppliedBuffOutcome(outcome),
@@ -150,79 +168,105 @@ export class GameScene extends Phaser.Scene {
           syncHud: () => {
             this.lastDisplayedDistance = -1;
             this.lastHeartsSignature = '';
+            this.syncDifficultyFromDistance(true, false);
             this.updateScoreHud();
             this.updateHeartsAndBuffHud();
+            this.syncGapProtectionSupport();
             this.syncPlayerBuffVisuals();
           },
+          getPerfStats: () => ({
+            updateDurationMs: Number(this.lastUpdateDurationMs.toFixed(2)),
+            maxUpdateDurationMs: Number(this.maxUpdateDurationMs.toFixed(2)),
+          }),
         });
       });
     }
   }
 
   public override update(_time: number, delta: number): void {
+    if (this.runState === 'PLAYING') {
+      const updateStartMs = import.meta.env.DEV ? performance.now() : 0;
+      try {
+        this.updatePlayingFrame(delta);
+      } finally {
+        if (import.meta.env.DEV) {
+          const elapsed = performance.now() - updateStartMs;
+          this.lastUpdateDurationMs = elapsed;
+          if (elapsed > this.maxUpdateDurationMs) {
+            this.maxUpdateDurationMs = elapsed;
+          }
+        }
+      }
+    }
+
     if (import.meta.env.DEV) {
       this.testingMode?.update();
     }
+  }
 
-    if (this.runState !== 'PLAYING') {
-      return;
-    }
-
+  private updatePlayingFrame(delta: number): void {
     const deltaSeconds = Math.min(delta / 1000, 0.05);
     const deltaMs = deltaSeconds * 1000;
 
     this.dimensionManager.update(deltaMs);
-    this.buffManager.update(deltaMs);
+    this.syncDifficultyFromDistance(false, true);
 
     this.scrollWorld(deltaSeconds);
     this.obstacleSpawner.update(deltaSeconds);
 
-    this.scoreManager.addDistancePixels(
-      this.player.getSpeed() * deltaSeconds * this.buffManager.getScoreMultiplier()
+    const wasInvincibleBeforeUpdate = this.buffManager.isInvincible();
+    const wasPendingBeforeUpdate = this.buffManager.isInvincibilityPendingExpiration();
+    const canSafelyExpireInvincibility =
+      this.buffManager.getActiveBuff() === 'INVINCIBILITY'
+        ? this.obstacleSpawner.isSafeForInvincibilityExpiration(
+            this.player.x,
+            PLAYER_CONFIG.WIDTH / 2,
+            this.player.getSpeed(),
+            this.player.isGroundedOnGroundSurface(),
+            this.player.isFallingOrAirborne()
+          )
+        : true;
+
+    this.buffManager.update(deltaMs, canSafelyExpireInvincibility);
+
+    if (!wasPendingBeforeUpdate && this.buffManager.isInvincibilityPendingExpiration()) {
+      this.spawnPickupFeedback('INVINCIBILITY HOLDING FOR SAFE EXIT', '#ffab40');
+    } else if (wasInvincibleBeforeUpdate && !this.buffManager.isInvincible()) {
+      this.spawnPickupFeedback('SAFE EXIT: INVINCIBILITY ENDED', '#ffe600');
+    }
+
+    // Track continuous Wings gap crossing on normal ground baseline; consume only after safe exit.
+    const halfW = PLAYER_CONFIG.WIDTH / 2;
+    const isOverOpenGap = !this.obstacleSpawner.hasAnyGroundSegmentOverlap(
+      this.player.x - halfW,
+      this.player.x + halfW
     );
+    const hasSafeReturnGround = this.obstacleSpawner.hasSafeGroundFootprint(
+      this.player.x,
+      halfW
+    );
+    const wingsGapResult = this.buffManager.updateGapCrossingState(
+      isOverOpenGap,
+      this.player.isGroundedOnGroundSurface(),
+      hasSafeReturnGround
+    );
+    if (wingsGapResult.consumedWings) {
+      this.spawnPickupFeedback('WINGS USED', '#64ffda');
+    }
+
+    this.scoreManager.addDistancePixels(
+      this.player.getSpeed() * deltaSeconds,
+      this.buffManager.getScoreMultiplier()
+    );
+    this.syncDifficultyFromDistance(false, true);
     this.updateScoreHud();
     this.updateHeartsAndBuffHud();
 
-    // Trigger Wings emergency rescue before falling to the fatal gap boundary.
-    const wingsTriggerY = WORLD_CONFIG.GROUND_Y + BUFF_CONFIG.WINGS_RESCUE_TRIGGER_DEPTH_PX;
-    if (
-      !this.player.isWingsRescuing() &&
-      this.player.y >= wingsTriggerY &&
-      this.buffManager.consumeWingsForRescue()
-    ) {
-      this.player.startWingsRescue();
-      this.spawnPickupFeedback('WINGS RESCUE!', '#64ffda');
-      this.updateHeartsAndBuffHud();
-    }
-
-    if (this.player.isWingsGlidePhase()) {
-      const elapsed = this.player.getWingsRescueElapsedMs();
-      const hasSafeGround = this.obstacleSpawner.hasSafeWingsLandingGround(
-        this.player.x,
-        PLAYER_CONFIG.WIDTH / 2
-      );
-      if (
-        elapsed >= BUFF_CONFIG.WINGS_RESCUE_MIN_GLIDE_MS &&
-        (hasSafeGround || elapsed >= BUFF_CONFIG.WINGS_RESCUE_MAX_MS)
-      ) {
-        if (!hasSafeGround) {
-          this.obstacleSpawner.ensureSafeSurfaceForRevival(
-            this.player.x,
-            PLAYER_CONFIG.WIDTH / 2,
-            PLAYER_CONFIG.HEIGHT / 2
-          );
-        }
-        this.player.transitionWingsRescueToLanding();
-      }
-    }
-
+    this.syncGapProtectionSupport();
     this.syncPlayerBuffVisuals();
     this.player.update(deltaSeconds);
 
-    if (
-      !this.player.isWingsGlidePhase() &&
-      this.player.y - PLAYER_CONFIG.HEIGHT / 2 > WORLD_CONFIG.FALL_DEATH_Y
-    ) {
+    if (this.player.y - PLAYER_CONFIG.HEIGHT / 2 > WORLD_CONFIG.FALL_DEATH_Y) {
       this.handleFatalTrigger();
       return;
     }
@@ -281,13 +325,41 @@ export class GameScene extends Phaser.Scene {
     this.hazardGroup = this.add.group();
     this.collectibleGroup = this.add.group();
 
+    this.physics.add.collider(this.player, this.groundGroup);
+
+    // Invisible top-only support plane aligned at exact WORLD_CONFIG.GROUND_Y.
+    // Enabled only while Wings or Invincibility provides continuous gap protection.
+    this.gapProtectionZone = this.add
+      .zone(
+        PLAYER_CONFIG.START_X - 112,
+        WORLD_CONFIG.GROUND_Y,
+        256,
+        WORLD_CONFIG.GROUND_HEIGHT
+      )
+      .setOrigin(0, 0);
+    this.physics.add.existing(this.gapProtectionZone, false);
+    const zoneBody = this.gapProtectionZone.body as Phaser.Physics.Arcade.Body;
+    zoneBody.setAllowGravity(false);
+    zoneBody.setImmovable(true);
+    zoneBody.setFriction(0, 0);
+    zoneBody.setVelocity(0, 0);
+    zoneBody.moves = false;
+    zoneBody.setSize(256, WORLD_CONFIG.GROUND_HEIGHT, false);
+    zoneBody.checkCollision.up = true;
+    zoneBody.checkCollision.down = false;
+    zoneBody.checkCollision.left = false;
+    zoneBody.checkCollision.right = false;
+    zoneBody.updateFromGameObject();
+    zoneBody.enable = false;
+
     this.physics.add.collider(
       this.player,
-      this.groundGroup,
+      this.gapProtectionZone,
       undefined,
-      () => !this.player.isWingsGlidePhase(),
+      () => this.isGapProtectionColliderActive(),
       this
     );
+
     this.physics.add.collider(this.player, this.platformGroup);
     this.physics.add.overlap(
       this.player,
@@ -306,14 +378,16 @@ export class GameScene extends Phaser.Scene {
   }
 
   private createObstacleSystem(): void {
-    this.patternGenerator = new PatternGenerator();
+    this.patternGenerator = new PatternGenerator({
+      difficultyManager: this.difficultyManager,
+    });
     this.obstacleSpawner = new ObstacleSpawner(
       this,
       this.patternGenerator,
       this.platformGroup,
       this.hazardGroup,
       this.dimensionManager.getActiveDimension(),
-      this.player.getSpeed(),
+      this.difficultyManager.getScrollSpeed(),
       this.groundGroup,
       this.collectibleGroup
     );
@@ -361,6 +435,16 @@ export class GameScene extends Phaser.Scene {
       })
       .setDepth(20);
 
+    this.phaseHudText = this.add
+      .text(18, 76, 'PHASE: LEARNING', {
+        fontFamily: 'monospace',
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#7beeff',
+      })
+      .setDepth(20)
+      .setAlpha(0.9);
+
     this.distanceText = this.add
       .text(GAME_CONFIG.WIDTH - 18, 12, '0 m', {
         fontFamily: 'monospace',
@@ -387,6 +471,7 @@ export class GameScene extends Phaser.Scene {
 
     this.buffHud = new BuffHud(this);
 
+    this.updatePhaseHud();
     this.updateScoreHud();
     this.updateHeartsAndBuffHud();
 
@@ -682,8 +767,25 @@ export class GameScene extends Phaser.Scene {
     this.player.emitBurstTint(style.tint, outcome.resolvedType === 'INVINCIBILITY' ? 16 : 12);
     this.spawnPickupFeedback(this.formatBuffNotification(outcome), style.hex);
 
+    this.syncGapProtectionSupport();
     this.syncPlayerBuffVisuals();
     this.updateHeartsAndBuffHud();
+  }
+
+  private isGapProtectionColliderActive(): boolean {
+    return (
+      this.runState === 'PLAYING' &&
+      !this.player.isDead() &&
+      this.player.y <= WORLD_CONFIG.GROUND_Y + 2 &&
+      this.buffManager.isGapProtectionActive()
+    );
+  }
+
+  private syncGapProtectionSupport(): void {
+    const body = this.gapProtectionZone?.body as Phaser.Physics.Arcade.Body | undefined;
+    if (body) {
+      body.enable = this.isGapProtectionColliderActive();
+    }
   }
 
   private formatBuffNotification(outcome: AppliedBuffOutcome): string {
@@ -734,6 +836,7 @@ export class GameScene extends Phaser.Scene {
     this.player.syncBuffVisuals({
       activeBuff: this.buffManager.getActiveBuff(),
       invincibilityRemainingMs: this.buffManager.getInvincibilityRemainingMs(),
+      invincibilityPendingExpiration: this.buffManager.isInvincibilityPendingExpiration(),
       reviveProtectionRemainingMs: this.buffManager.getReviveProtectionRemainingMs(),
     });
   }
@@ -745,6 +848,7 @@ export class GameScene extends Phaser.Scene {
 
     this.dimensionManager.setSwitchingEnabled(false);
     this.player.freezeOnDeath();
+    this.syncGapProtectionSupport();
 
     this.bgTween?.stop();
     this.overlayTween?.stop();
@@ -786,6 +890,7 @@ export class GameScene extends Phaser.Scene {
     this.buffManager.prepareForRevive();
 
     this.player.reviveAt(PLAYER_CONFIG.START_X, safeY);
+    this.syncGapProtectionSupport();
     this.syncPlayerBuffVisuals();
     this.player.emitBurstTint(0xffffff, 18);
 
@@ -824,13 +929,62 @@ export class GameScene extends Phaser.Scene {
     this.dimensionLabel.setVisible(visible);
     this.controlsHintText.setVisible(visible);
     this.heartsHudText.setVisible(visible);
+    this.phaseHudText.setVisible(visible);
     this.distanceText.setVisible(visible);
     this.bestDistanceText.setVisible(visible);
     this.buffHud.setVisible(visible);
     if (visible) {
+      this.updatePhaseHud();
       this.updateHeartsAndBuffHud();
     }
     this.spawnerDebugText?.setVisible(visible);
+  }
+
+  private getPhaseColorHex(phase: DifficultyPhase): string {
+    switch (phase) {
+      case 'LEARNING':
+        return '#7beeff';
+      case 'BUILDING':
+        return '#64ffda';
+      case 'CHALLENGING':
+        return '#ffd54f';
+      case 'MASTERY':
+        return '#ff9d2e';
+    }
+  }
+
+  private syncDifficultyFromDistance(
+    allowDecrease: boolean,
+    notifyOnPhaseChange: boolean
+  ): void {
+    const transition = this.difficultyManager.updateFromDistance(
+      this.scoreManager.getActualWorldDistanceMetres(),
+      allowDecrease
+    );
+    const speed = this.difficultyManager.getScrollSpeed();
+    this.player.setMoveSpeed(speed);
+    this.obstacleSpawner.setScrollSpeed(speed);
+
+    if (transition.phaseChanged || this.lastDisplayedPhase === '') {
+      this.updatePhaseHud();
+    }
+
+    if (notifyOnPhaseChange && transition.phaseChanged) {
+      this.spawnPickupFeedback(
+        `PHASE: ${transition.currentPhase}`,
+        this.getPhaseColorHex(transition.currentPhase)
+      );
+    }
+  }
+
+  private updatePhaseHud(): void {
+    const phase = this.difficultyManager.getPhase();
+    if (phase === this.lastDisplayedPhase) {
+      return;
+    }
+    this.lastDisplayedPhase = phase;
+    this.phaseHudText.setText(`PHASE: ${phase}`);
+    this.phaseHudText.setColor(this.getPhaseColorHex(phase));
   }
 
   private spawnPickupFeedback(message: string, colorHex: string): void {
@@ -923,12 +1077,16 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     this.hasShutdown = true;
+    this.sceneGeneration += 1;
 
     this.unsubscribeDimension?.();
     this.unsubscribeDimension = undefined;
     this.dimensionManager.destroy();
 
     this.obstacleSpawner.destroy();
+    if (this.gapProtectionZone?.scene) {
+      this.gapProtectionZone.destroy();
+    }
     if (this.groundGroup.scene) {
       this.groundGroup.destroy(true);
     }

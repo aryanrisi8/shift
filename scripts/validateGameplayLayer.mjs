@@ -220,6 +220,7 @@ const {
   BUFF_CONFIG,
   GAME_CONFIG,
   HEART_CONFIG,
+  PHYSICS_CONFIG,
   PLAYER_CONFIG,
   STORAGE_KEYS,
   TEXTURE_KEYS,
@@ -464,7 +465,7 @@ const { BuffHud } = loadTsModule('src/ui/BuffHud.ts', cache);
   }
 }
 
-// 3B. Dedicated BuffHud sync: empty state, Shield, Wings, smooth timed timer bar, replacement, revive
+// 3B. Dedicated BuffHud sync: empty state, Shield, Wings, smooth timed timer bar, pending SAFE EXIT, replacement
 {
   const scene = createMockScene();
   const hud = new BuffHud(scene);
@@ -473,18 +474,44 @@ const { BuffHud } = loadTsModule('src/ui/BuffHud.ts', cache);
   hud.sync(bm);
   bm.applyCollectible('SHIELD');
   hud.sync(bm);
-  const progressNone = bm.getActiveTimedProgress();
-  assert.equal(progressNone, null);
+  assert.equal(bm.getActiveTimedProgress(), null);
 
   bm.applyCollectible('INVINCIBILITY');
   hud.sync(bm);
-  const invStart = bm.getActiveTimedProgress();
-  assert.deepEqual(invStart, { remainingMs: 6000, totalMs: 6000 });
-  bm.update(3000);
+  assert.deepEqual(bm.getActiveTimedProgress(), {
+    remainingMs: 6000,
+    totalMs: 6000,
+    pendingExpiration: false,
+  });
+  bm.update(3000, true);
   hud.sync(bm);
-  assert.deepEqual(bm.getActiveTimedProgress(), { remainingMs: 3000, totalMs: 6000 });
+  assert.deepEqual(bm.getActiveTimedProgress(), {
+    remainingMs: 3000,
+    totalMs: 6000,
+    pendingExpiration: false,
+  });
+
+  // Entering pending expiration keeps HUD active and displays SAFE EXIT (never 0.0s)
+  bm.update(3500, false);
+  assert.equal(bm.isInvincibilityPendingExpiration(), true);
+  hud.sync(bm);
+  assert.equal(hud.valueText.text, 'SAFE EXIT');
+  assert.notEqual(hud.valueText.text, '0.0s');
+  assert.deepEqual(bm.getActiveTimedProgress(), {
+    remainingMs: 0,
+    totalMs: 6000,
+    pendingExpiration: true,
+  });
+
+  // Reaching safe exit clears active slot and HUD immediately
+  bm.update(16, true);
+  hud.sync(bm);
+  assert.equal(bm.getActiveBuff(), null);
+  assert.equal(bm.getActiveTimedProgress(), null);
+  assert.equal(hud.titleText.text, 'NO ACTIVE BUFF');
 
   // Replacing with WINGS hides timed progress and activates Wings immediately
+  bm.applyCollectible('INVINCIBILITY');
   bm.applyCollectible('WINGS');
   hud.sync(bm);
   assert.equal(bm.getActiveTimedProgress(), null);
@@ -542,11 +569,11 @@ const { BuffHud } = loadTsModule('src/ui/BuffHud.ts', cache);
     spawner.update(stepSec);
   }
 
-  // Verify gap sits directly under START_X before revival, so Wings landing check is false over gap
+  // Verify gap sits directly under START_X before revival
   assert.equal(
-    spawner.hasSafeWingsLandingGround(PLAYER_CONFIG.START_X, PLAYER_CONFIG.WIDTH / 2),
+    spawner.hasAnyGroundSegmentOverlap(PLAYER_CONFIG.START_X - 16, PLAYER_CONFIG.START_X + 16),
     false,
-    'Wings must not treat an open gap as safe landing ground'
+    'Open gap must have zero ground segment overlap under player'
   );
   const hasGroundBeforeRevive = [...groundGroup.children].some(
     (seg) => seg.x <= PLAYER_CONFIG.START_X - 16 && seg.x + seg.width >= PLAYER_CONFIG.START_X + 16
@@ -560,9 +587,9 @@ const { BuffHud } = loadTsModule('src/ui/BuffHud.ts', cache);
   );
   assert.equal(safeY, WORLD_CONFIG.GROUND_Y - PLAYER_CONFIG.HEIGHT / 2);
   assert.equal(
-    spawner.hasSafeWingsLandingGround(PLAYER_CONFIG.START_X, PLAYER_CONFIG.WIDTH / 2),
+    spawner.hasSafeGroundFootprint(PLAYER_CONFIG.START_X, PLAYER_CONFIG.WIDTH / 2),
     true,
-    'Solid bridge/ground under player makes Wings landing check true'
+    'Solid bridge/ground under player makes ground footprint safe'
   );
 
   const bridge = [...groundGroup.children].find((seg) => seg.isOneWayBridge());
@@ -739,10 +766,445 @@ const { BuffHud } = loadTsModule('src/ui/BuffHud.ts', cache);
   }
 }
 
+// 7. Invincibility safe expiration, continuous baseline ground checks, & restored Testing Mode controls
+{
+  // 7A. BuffManager safe expiration does NOT refresh to 6s and holds immune until safe
+  const bm = new BuffManager();
+  bm.applyCollectible('INVINCIBILITY');
+  bm.update(5600, false);
+  assert.equal(bm.getInvincibilityRemainingMs(), 400);
+  assert.equal(bm.isInvincibilityPendingExpiration(), false);
+
+  bm.update(500, false); // reaches 0 during unsafe situation
+  assert.equal(bm.getInvincibilityRemainingMs(), 0, 'Must never reset back to 6s');
+  assert.equal(bm.isInvincibilityPendingExpiration(), true);
+  assert.equal(bm.isInvincible(), true);
+  assert.equal(bm.isGapProtectionActive(), true);
+  assert.equal(bm.getActiveBuff(), 'INVINCIBILITY');
+  assert.equal(bm.onHazardCollision(), 'IMMUNE');
+
+  bm.update(500, false);
+  assert.equal(bm.isInvincible(), true, 'Must stay active across subsequent unsafe ticks');
+
+  // Once safe, expires immediately on next update without refreshing
+  bm.update(16, true);
+  assert.equal(bm.getActiveBuff(), null);
+  assert.equal(bm.isInvincible(), false);
+  assert.equal(bm.isGapProtectionActive(), false);
+  assert.equal(bm.isInvincibilityPendingExpiration(), false);
+  assert.equal(bm.onHazardCollision(), 'LETHAL');
+
+  // Wings replacing pending Invincibility clears pending state cleanly (single slot invariant)
+  bm.applyCollectible('INVINCIBILITY');
+  bm.fastForwardActiveTimedToMs(0);
+  assert.equal(bm.isInvincibilityPendingExpiration(), true);
+  const replaced = bm.applyCollectible('WINGS');
+  assert.equal(replaced.replacedBuff, 'INVINCIBILITY');
+  assert.equal(bm.isInvincibilityPendingExpiration(), false);
+  assert.equal(bm.isInvincible(), false);
+  assert.equal(bm.hasWings(), true);
+  assert.equal(bm.isGapProtectionActive(), true);
+
+  // Invincibility replacing Wings clears Wings
+  const backToInv = bm.applyCollectible('INVINCIBILITY');
+  assert.equal(backToInv.replacedBuff, 'WINGS');
+  assert.equal(bm.hasWings(), false);
+  assert.equal(bm.isInvincible(), true);
+  assert.equal(bm.isGapProtectionActive(), true);
+
+  // 7B. ObstacleSpawner ground geometry + speed-scaled 1.5s safe expiration checks
+  const scene = createMockScene();
+  const gGroup = new MockGroup(scene);
+  const pGroup = new MockGroup(scene);
+  const hGroup = new MockGroup(scene);
+  const cGroup = new MockGroup(scene);
+
+  const flatClearPatternA = {
+    id: 'test-flat-clear-a',
+    name: 'Flat Clear A',
+    category: 'JUMP',
+    intensity: 'LOW',
+    width: 700,
+    platforms: [],
+    hazards: [],
+  };
+  const flatClearPatternB = {
+    ...flatClearPatternA,
+    id: 'test-flat-clear-b',
+    name: 'Flat Clear B',
+  };
+  const spawner = new ObstacleSpawner(
+    scene,
+    new PatternGenerator({ patterns: [flatClearPatternA, flatClearPatternB], seed: 11 }),
+    pGroup,
+    hGroup,
+    'BLUE',
+    PLAYER_CONFIG.HORIZONTAL_SPEED,
+    gGroup,
+    cGroup
+  );
+  spawner.initialize();
+
+  // Solid ground & safe clearance -> allowed only when grounded on ground baseline and not falling/airborne
+  assert.equal(
+    spawner.isSafeForInvincibilityExpiration(PLAYER_CONFIG.START_X, 16, 340, true, false),
+    true
+  );
+  assert.equal(
+    spawner.isSafeForInvincibilityExpiration(PLAYER_CONFIG.START_X, 16, 340, false, false),
+    false,
+    'Must not expire while not grounded on solid ground'
+  );
+  assert.equal(
+    spawner.isSafeForInvincibilityExpiration(PLAYER_CONFIG.START_X, 16, 340, true, true),
+    false,
+    'Must not expire while falling or airborne'
+  );
+
+  // Speed-scaled lookahead (1.5s): a gap 570px ahead is safe at 340 px/s (510px lookahead)
+  // but UNSAFE at 450 px/s (675px lookahead)
+  const distGapX = PLAYER_CONFIG.START_X + 16 + 570;
+  spawner.carveTestGap(distGapX, 120);
+  assert.equal(
+    spawner.isSafeForInvincibilityExpiration(PLAYER_CONFIG.START_X, 16, 340, true, false),
+    true
+  );
+  assert.equal(
+    spawner.isSafeForInvincibilityExpiration(PLAYER_CONFIG.START_X, 16, 450, true, false),
+    false,
+    'Lookahead must scale dynamically with scrollSpeed'
+  );
+
+  // Lethal spike inside 1.5s window blocks expiration without carving/adding any arbitrary bridges
+  const nearSpikeX = PLAYER_CONFIG.START_X + 260;
+  spawner.spawnTestHazard('SHARED', nearSpikeX);
+  assert.equal(
+    spawner.isSafeForInvincibilityExpiration(PLAYER_CONFIG.START_X, 16, 340, true, false),
+    false,
+    'Lethal hazard within 1.5s window must block expiration'
+  );
+  assert.equal(
+    spawner.hasSolidGroundSpan(nearSpikeX - 40, nearSpikeX + 40),
+    true,
+    'Ground under spiked area remains solid continuous ground'
+  );
+
+  spawner.destroy();
+
+  // 7C. Active obstacle sequence tracking blocks expiration while inside multi-hazard pattern
+  const seqScene = createMockScene();
+  const seqGround = new MockGroup(seqScene);
+  const seqPlat = new MockGroup(seqScene);
+  const seqHaz = new MockGroup(seqScene);
+  const seqPatternA = {
+    id: 'test-sequence-a',
+    name: 'Test Sequence A',
+    category: 'SWITCH',
+    intensity: 'MEDIUM',
+    width: 600,
+    platforms: [],
+    hazards: [
+      { offsetX: 40, bottomOffsetFromGround: 0, dimension: 'ORANGE', formation: 'SINGLE' },
+      { offsetX: 380, bottomOffsetFromGround: 0, dimension: 'ORANGE', formation: 'SINGLE' },
+    ],
+  };
+  const seqPatternB = {
+    ...seqPatternA,
+    id: 'test-sequence-b',
+    name: 'Test Sequence B',
+  };
+  const seqSpawner = new ObstacleSpawner(
+    seqScene,
+    new PatternGenerator({ patterns: [seqPatternA, seqPatternB], seed: 13 }),
+    seqPlat,
+    seqHaz,
+    'BLUE',
+    PLAYER_CONFIG.HORIZONTAL_SPEED,
+    seqGround
+  );
+  seqSpawner.initialize();
+  const targetMidX = 1060 + 220;
+  const scrollDist = targetMidX - PLAYER_CONFIG.START_X;
+  const stepSec = 0.02;
+  const steps = Math.round(scrollDist / (PLAYER_CONFIG.HORIZONTAL_SPEED * stepSec));
+  for (let i = 0; i < steps; i++) {
+    seqSpawner.update(stepSec);
+  }
+  assert.equal(
+    seqSpawner.isSafeForInvincibilityExpiration(PLAYER_CONFIG.START_X, 16, 340, true, false),
+    false,
+    'Player inside an active obstacle sequence must hold pending Invincibility'
+  );
+  seqSpawner.destroy();
+
+  // 7D. TestingMode retains all restored gap, rescue, and safe-expiration controls
+  const testingModeSrc = fs.readFileSync(
+    path.resolve(projectRoot, 'src/dev/TestingMode.ts'),
+    'utf8'
+  );
+  for (const label of [
+    "'Ground Gap'",
+    "'Gap Death (No Wings)'",
+    "'Gap + Spike'",
+    "'Trigger Rescue'",
+    "'Gap + Invinc'",
+    "'2x Gaps (Invinc)'",
+    "'Timer -> 0.5s'",
+    "'Invinc -> Gap'",
+    "'Invinc -> Spike'",
+  ]) {
+    assert.ok(testingModeSrc.includes(label), `TestingMode missing button ${label}`);
+  }
+}
+
+// 8. Continuous Ground-Baseline Gap Protection Physics Simulation (All 10 Scenarios)
+{
+  const BASELINE_Y = WORLD_CONFIG.GROUND_Y - PLAYER_CONFIG.HEIGHT / 2;
+  const HALF_W = PLAYER_CONFIG.WIDTH / 2;
+
+  function runGapSimulation({ initialBuff, fastForwardMs = null, gapXs, jumpAtFrame = null, maxFrames = 140 }) {
+    const scene = createMockScene();
+    const gGroup = new MockGroup(scene);
+    const pGroup = new MockGroup(scene);
+    const hGroup = new MockGroup(scene);
+    const cGroup = new MockGroup(scene);
+    const patA = {
+      id: 'sim-flat-a',
+      name: 'Sim Flat A',
+      category: 'JUMP',
+      intensity: 'LOW',
+      width: 900,
+      platforms: [],
+      hazards: [],
+    };
+    const patB = { ...patA, id: 'sim-flat-b', name: 'Sim Flat B' };
+    const spawner = new ObstacleSpawner(
+      scene,
+      new PatternGenerator({ patterns: [patA, patB], seed: 21 }),
+      pGroup,
+      hGroup,
+      'BLUE',
+      PLAYER_CONFIG.HORIZONTAL_SPEED,
+      gGroup,
+      cGroup
+    );
+    spawner.initialize();
+
+    for (const [gx, gw] of gapXs) {
+      spawner.carveTestGap(gx, gw);
+    }
+
+    const bm = new BuffManager();
+    const hud = new BuffHud(scene);
+    if (initialBuff) {
+      bm.applyCollectible(initialBuff);
+      if (fastForwardMs !== null) {
+        bm.fastForwardActiveTimedToMs(fastForwardMs);
+      }
+    }
+
+    const dt = 1 / 60;
+    const dtMs = dt * 1000;
+    let y = BASELINE_Y;
+    let vy = 0;
+    let fellToDeath = false;
+    let maxY = y;
+    let minY = y;
+    let maxAbsVyWhileNotJumping = 0;
+    let sawWingsActiveOverGap = false;
+    let sawPendingHudSafeExit = false;
+    let wingsConsumedFrame = -1;
+    let invincExpiredFrame = -1;
+    let jumped = false;
+
+    for (let frame = 0; frame < maxFrames; frame++) {
+      // Simulate jump trigger cleanly on demand
+      if (jumpAtFrame !== null && frame === jumpAtFrame) {
+        vy = PLAYER_CONFIG.JUMP_VELOCITY;
+        jumped = true;
+      }
+
+      // PRE_UPDATE (gravity + collision against GroundSegment or gapProtectionFloor)
+      vy += PHYSICS_CONFIG.GRAVITY_Y * dt;
+      y += vy * dt;
+
+      const hasRealFloorTop =
+        y <= WORLD_CONFIG.GROUND_Y + 2 &&
+        spawner.hasAnyGroundSegmentOverlap(
+          PLAYER_CONFIG.START_X - HALF_W,
+          PLAYER_CONFIG.START_X + HALF_W
+        );
+      const hasGapProtectionFloor =
+        y <= WORLD_CONFIG.GROUND_Y + 2 && bm.isGapProtectionActive();
+
+      let grounded = false;
+      if ((hasRealFloorTop || hasGapProtectionFloor) && y >= BASELINE_Y && vy >= 0) {
+        y = BASELINE_Y;
+        vy = 0;
+        grounded = true;
+      }
+
+      const isGroundedOnGroundSurface =
+        grounded && Math.abs(vy) <= 5 && Math.abs(y - BASELINE_Y) <= 4;
+      const isFallingOrAirborne = !grounded || vy > 5;
+
+      // UPDATE
+      spawner.update(dt);
+
+      const wasInv = bm.isInvincible();
+      const canSafelyExpire =
+        bm.getActiveBuff() === 'INVINCIBILITY'
+          ? spawner.isSafeForInvincibilityExpiration(
+              PLAYER_CONFIG.START_X,
+              HALF_W,
+              PLAYER_CONFIG.HORIZONTAL_SPEED,
+              isGroundedOnGroundSurface,
+              isFallingOrAirborne
+            )
+          : true;
+
+      bm.update(dtMs, canSafelyExpire);
+      if (wasInv && !bm.isInvincible() && invincExpiredFrame === -1) {
+        invincExpiredFrame = frame;
+      }
+
+      const isOverOpenGap = !spawner.hasAnyGroundSegmentOverlap(
+        PLAYER_CONFIG.START_X - HALF_W,
+        PLAYER_CONFIG.START_X + HALF_W
+      );
+      if (isOverOpenGap && bm.hasWings()) {
+        sawWingsActiveOverGap = true;
+      }
+
+      const safeReturn = spawner.hasSafeGroundFootprint(PLAYER_CONFIG.START_X, HALF_W);
+      const wingsRes = bm.updateGapCrossingState(isOverOpenGap, isGroundedOnGroundSurface, safeReturn);
+      if (wingsRes.consumedWings && wingsConsumedFrame === -1) {
+        wingsConsumedFrame = frame;
+      }
+
+      hud.sync(bm);
+      if (bm.isInvincibilityPendingExpiration() && hud.valueText.text === 'SAFE EXIT') {
+        sawPendingHudSafeExit = true;
+      }
+
+      if (!jumped) {
+        maxY = Math.max(maxY, y);
+        minY = Math.min(minY, y);
+        maxAbsVyWhileNotJumping = Math.max(maxAbsVyWhileNotJumping, Math.abs(vy));
+      }
+
+      if (y - PLAYER_CONFIG.HEIGHT / 2 > WORLD_CONFIG.FALL_DEATH_Y) {
+        fellToDeath = true;
+        break;
+      }
+    }
+
+    const noArbitraryBridges = [...gGroup.children].every((seg) => !seg.isOneWayBridge());
+    hud.destroy();
+    spawner.destroy();
+
+    return {
+      fellToDeath,
+      finalY: y,
+      finalVy: vy,
+      maxY,
+      minY,
+      maxAbsVyWhileNotJumping,
+      sawWingsActiveOverGap,
+      sawPendingHudSafeExit,
+      wingsConsumedFrame,
+      invincExpiredFrame,
+      finalBuff: bm.getActiveBuff(),
+      noArbitraryBridges,
+    };
+  }
+
+  // (1) No buff + gap = normal fall & death
+  const noBuff = runGapSimulation({ initialBuff: null, gapXs: [[260, 160]] });
+  assert.equal(noBuff.fellToDeath, true, 'No buff over gap must fall past FALL_DEATH_Y');
+
+  // (2) Shield + gap = normal fall & death (Shield never protects gaps)
+  const shieldGap = runGapSimulation({ initialBuff: 'SHIELD', gapXs: [[260, 160]] });
+  assert.equal(shieldGap.fellToDeath, true, 'Shield must not protect against gaps');
+
+  // (3, 4, 8, 9, 10) Wings + 1 gap = exact baseline Y = 428, vy = 0, no bridges, consumed after exit, 2nd gap kills, jump after works
+  const wingsOneGap = runGapSimulation({
+    initialBuff: 'WINGS',
+    gapXs: [[260, 150]],
+    maxFrames: 90,
+  });
+  assert.equal(wingsOneGap.fellToDeath, false);
+  assert.equal(wingsOneGap.minY, BASELINE_Y);
+  assert.equal(wingsOneGap.maxY, BASELINE_Y);
+  assert.equal(wingsOneGap.maxAbsVyWhileNotJumping, 0);
+  assert.equal(wingsOneGap.sawWingsActiveOverGap, true, 'Wings remain equipped while crossing gap');
+  assert.ok(wingsOneGap.wingsConsumedFrame > 0, 'Wings must consume once real ground returns');
+  assert.equal(wingsOneGap.finalBuff, null, 'Wings buff cleared after crossing 1 gap');
+  assert.equal(wingsOneGap.noArbitraryBridges, true, 'Must not spawn bridges above/at gaps');
+
+  // Wings + 2 consecutive gaps: survives 1st gap at baseline, then falls in 2nd gap!
+  const wingsTwoGaps = runGapSimulation({
+    initialBuff: 'WINGS',
+    gapXs: [
+      [260, 140],
+      [490, 160],
+    ],
+    maxFrames: 160,
+  });
+  assert.equal(wingsTwoGaps.fellToDeath, true, 'After crossing 1 gap with Wings, 2nd gap must kill');
+  assert.ok(wingsTwoGaps.wingsConsumedFrame > 0);
+
+  // Normal jumping after Wings gap crossing lands back cleanly at BASELINE_Y
+  const wingsJumpAfter = runGapSimulation({
+    initialBuff: 'WINGS',
+    gapXs: [[260, 130]],
+    jumpAtFrame: 70, // ~1.16s after crossing, back on ground
+    maxFrames: 140,
+  });
+  assert.equal(wingsJumpAfter.fellToDeath, false);
+  assert.equal(wingsJumpAfter.finalY, BASELINE_Y);
+  assert.equal(wingsJumpAfter.finalVy, 0);
+
+  // (5, 6, 8, 9) Invincibility + consecutive gaps = continuous ground baseline, stays active
+  const invMultiGap = runGapSimulation({
+    initialBuff: 'INVINCIBILITY',
+    gapXs: [
+      [260, 140],
+      [480, 150],
+      [710, 140],
+    ],
+    maxFrames: 160,
+  });
+  assert.equal(invMultiGap.fellToDeath, false);
+  assert.equal(invMultiGap.minY, BASELINE_Y);
+  assert.equal(invMultiGap.maxY, BASELINE_Y);
+  assert.equal(invMultiGap.maxAbsVyWhileNotJumping, 0);
+  assert.equal(invMultiGap.finalBuff, 'INVINCIBILITY', 'Crossing multiple gaps must not consume Invincibility');
+  assert.equal(invMultiGap.noArbitraryBridges, true);
+
+  // (7) Invincibility expiration mid-gap: timer reaches 0 inside gap [280, 440],
+  // HUD shows SAFE EXIT, player stays at baseline (never drops), expires once safe continuous ground reached!
+  const invMidGapExpire = runGapSimulation({
+    initialBuff: 'INVINCIBILITY',
+    fastForwardMs: 420, // expires while crossing gap [280, 440] (start at x=220 -> enters ~180ms, exits ~650ms)
+    gapXs: [[280, 160]],
+    maxFrames: 140,
+  });
+  assert.equal(invMidGapExpire.fellToDeath, false, 'Mid-gap timer expiration must NOT drop player');
+  assert.equal(invMidGapExpire.minY, BASELINE_Y);
+  assert.equal(invMidGapExpire.maxY, BASELINE_Y);
+  assert.equal(invMidGapExpire.maxAbsVyWhileNotJumping, 0);
+  assert.equal(invMidGapExpire.sawPendingHudSafeExit, true, 'HUD must display SAFE EXIT mid-gap');
+  assert.ok(invMidGapExpire.invincExpiredFrame > 0, 'Must expire once safe ground reached');
+  assert.equal(invMidGapExpire.finalBuff, null);
+}
+
 console.log(
   JSON.stringify(
     {
       singleSlotBuffReplacementAndWingsChecks: 'PASS',
+      invincibilityGapAndSafeExpirationChecks: 'PASS',
+      continuousBaselineGapProtectionChecks: 'PASS',
       buffHudChecks: 'PASS',
       heartPersistenceChecks: 'PASS',
       collectibleSinglePickupChecks: 'PASS',

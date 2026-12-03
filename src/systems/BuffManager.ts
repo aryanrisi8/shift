@@ -18,7 +18,15 @@ export interface AppliedBuffOutcome {
 }
 
 export interface BuffChangeEvent {
-  reason: 'ACQUIRED' | 'REPLACED' | 'REFRESHED' | 'CONSUMED' | 'EXPIRED' | 'RESET' | 'REVIVE';
+  reason:
+    | 'ACQUIRED'
+    | 'REPLACED'
+    | 'REFRESHED'
+    | 'CONSUMED'
+    | 'PENDING_EXPIRE'
+    | 'EXPIRED'
+    | 'RESET'
+    | 'REVIVE';
   previousBuff: ActiveBuffType | null;
   currentBuff: ActiveBuffType | null;
   wasMystery?: boolean;
@@ -32,8 +40,10 @@ export class BuffManager {
 
   private activeBuff: ActiveBuffType | null = null;
   private invincibilityRemainingMs = 0;
+  private invincibilityPendingExpiration = false;
   private multiplier2xRemainingMs = 0;
   private reviveProtectionRemainingMs = 0;
+  private wingsCrossingGap = false;
 
   constructor(rng: () => number = Math.random) {
     this.rng = rng;
@@ -81,6 +91,7 @@ export class BuffManager {
   public expireTimedBuffs(): void {
     const prev = this.activeBuff;
     this.invincibilityRemainingMs = 0;
+    this.invincibilityPendingExpiration = false;
     this.multiplier2xRemainingMs = 0;
 
     if (prev === 'INVINCIBILITY' || prev === 'MULTIPLIER_2X') {
@@ -102,6 +113,7 @@ export class BuffManager {
 
     if (refreshedInvincibility) {
       this.invincibilityRemainingMs = BUFF_CONFIG.INVINCIBILITY_DURATION_MS;
+      this.invincibilityPendingExpiration = false;
       this.emitChange({
         reason: 'REFRESHED',
         previousBuff: 'INVINCIBILITY',
@@ -119,6 +131,29 @@ export class BuffManager {
     return { refreshedInvincibility, refreshedMultiplier2x };
   }
 
+  public fastForwardActiveTimedToMs(remainingMs: number): boolean {
+    const safeRemaining = Number.isFinite(remainingMs) ? Math.max(0, remainingMs) : 0;
+
+    if (this.activeBuff === 'INVINCIBILITY') {
+      this.invincibilityRemainingMs = Math.min(
+        BUFF_CONFIG.INVINCIBILITY_DURATION_MS,
+        safeRemaining
+      );
+      this.invincibilityPendingExpiration = this.invincibilityRemainingMs === 0;
+      return true;
+    }
+
+    if (this.activeBuff === 'MULTIPLIER_2X') {
+      this.multiplier2xRemainingMs = Math.min(
+        BUFF_CONFIG.MULTIPLIER_2X_DURATION_MS,
+        safeRemaining
+      );
+      return true;
+    }
+
+    return false;
+  }
+
   private applyResolvedReward(
     sourceType: TemporaryBuffCollectible,
     resolvedType: ActiveBuffType,
@@ -128,9 +163,11 @@ export class BuffManager {
     const isSameBuff = previousBuff === resolvedType;
     const replacedBuff = previousBuff !== null && !isSameBuff ? previousBuff : null;
 
-    // Single active buff slot: clear any previous buff timers immediately.
+    // Single active buff slot: clear any previous buff timers and pending flags immediately.
     this.invincibilityRemainingMs = 0;
+    this.invincibilityPendingExpiration = false;
     this.multiplier2xRemainingMs = 0;
+    this.wingsCrossingGap = false;
     this.activeBuff = resolvedType;
 
     if (resolvedType === 'INVINCIBILITY') {
@@ -177,11 +214,12 @@ export class BuffManager {
     return 'LETHAL';
   }
 
-  public consumeWingsForRescue(): boolean {
+  public consumeWings(): boolean {
     if (this.activeBuff !== 'WINGS') {
       return false;
     }
 
+    this.wingsCrossingGap = false;
     this.activeBuff = null;
     this.emitChange({
       reason: 'CONSUMED',
@@ -191,12 +229,43 @@ export class BuffManager {
     return true;
   }
 
+  public consumeWingsForRescue(): boolean {
+    return this.consumeWings();
+  }
+
+  public updateGapCrossingState(
+    isOverOpenGap: boolean,
+    isOnGroundBaseline: boolean,
+    hasSafeReturnGround: boolean
+  ): { consumedWings: boolean } {
+    if (this.activeBuff !== 'WINGS') {
+      this.wingsCrossingGap = false;
+      return { consumedWings: false };
+    }
+
+    if (!this.wingsCrossingGap) {
+      if (isOverOpenGap && isOnGroundBaseline) {
+        this.wingsCrossingGap = true;
+      }
+      return { consumedWings: false };
+    }
+
+    if (hasSafeReturnGround) {
+      this.consumeWings();
+      return { consumedWings: true };
+    }
+
+    return { consumedWings: false };
+  }
+
   public prepareForRevive(): void {
     const previous = this.activeBuff;
-    // Revival preserves remaining 2X multiplier, clears Shield/Wings, and grants 3s protection.
+    this.wingsCrossingGap = false;
+    // Revival preserves remaining 2X multiplier, clears Shield/Wings/Invincibility, and grants 3s protection.
     if (this.activeBuff !== 'MULTIPLIER_2X') {
       this.activeBuff = null;
       this.invincibilityRemainingMs = 0;
+      this.invincibilityPendingExpiration = false;
     }
     this.reviveProtectionRemainingMs = BUFF_CONFIG.REVIVE_INVINCIBILITY_DURATION_MS;
 
@@ -207,7 +276,7 @@ export class BuffManager {
     });
   }
 
-  public update(deltaMs: number): void {
+  public update(deltaMs: number, canSafelyExpireInvincibility = true): void {
     if (deltaMs <= 0 || !Number.isFinite(deltaMs)) {
       return;
     }
@@ -219,15 +288,28 @@ export class BuffManager {
       );
     }
 
-    if (this.activeBuff === 'INVINCIBILITY' && this.invincibilityRemainingMs > 0) {
-      this.invincibilityRemainingMs = Math.max(0, this.invincibilityRemainingMs - deltaMs);
+    if (this.activeBuff === 'INVINCIBILITY') {
+      if (this.invincibilityRemainingMs > 0) {
+        this.invincibilityRemainingMs = Math.max(0, this.invincibilityRemainingMs - deltaMs);
+      }
+
       if (this.invincibilityRemainingMs === 0) {
-        this.activeBuff = null;
-        this.emitChange({
-          reason: 'EXPIRED',
-          previousBuff: 'INVINCIBILITY',
-          currentBuff: null,
-        });
+        if (canSafelyExpireInvincibility) {
+          this.invincibilityPendingExpiration = false;
+          this.activeBuff = null;
+          this.emitChange({
+            reason: 'EXPIRED',
+            previousBuff: 'INVINCIBILITY',
+            currentBuff: null,
+          });
+        } else if (!this.invincibilityPendingExpiration) {
+          this.invincibilityPendingExpiration = true;
+          this.emitChange({
+            reason: 'PENDING_EXPIRE',
+            previousBuff: 'INVINCIBILITY',
+            currentBuff: 'INVINCIBILITY',
+          });
+        }
       }
     } else if (this.activeBuff === 'MULTIPLIER_2X' && this.multiplier2xRemainingMs > 0) {
       this.multiplier2xRemainingMs = Math.max(0, this.multiplier2xRemainingMs - deltaMs);
@@ -246,8 +328,10 @@ export class BuffManager {
     const prev = this.activeBuff;
     this.activeBuff = null;
     this.invincibilityRemainingMs = 0;
+    this.invincibilityPendingExpiration = false;
     this.multiplier2xRemainingMs = 0;
     this.reviveProtectionRemainingMs = 0;
+    this.wingsCrossingGap = false;
 
     if (prev !== null) {
       this.emitChange({
@@ -271,7 +355,14 @@ export class BuffManager {
   }
 
   public isInvincible(): boolean {
-    return this.activeBuff === 'INVINCIBILITY' && this.invincibilityRemainingMs > 0;
+    return (
+      this.activeBuff === 'INVINCIBILITY' &&
+      (this.invincibilityRemainingMs > 0 || this.invincibilityPendingExpiration)
+    );
+  }
+
+  public isInvincibilityPendingExpiration(): boolean {
+    return this.activeBuff === 'INVINCIBILITY' && this.invincibilityPendingExpiration;
   }
 
   public isHazardImmune(): boolean {
@@ -298,17 +389,34 @@ export class BuffManager {
     return this.activeBuff === 'WINGS';
   }
 
-  public getActiveTimedProgress(): { remainingMs: number; totalMs: number } | null {
-    if (this.activeBuff === 'INVINCIBILITY' && this.invincibilityRemainingMs > 0) {
+  public isWingsCrossingGap(): boolean {
+    return this.activeBuff === 'WINGS' && this.wingsCrossingGap;
+  }
+
+  public isGapProtectionActive(): boolean {
+    return this.isInvincible() || this.activeBuff === 'WINGS';
+  }
+
+  public getActiveTimedProgress(): {
+    remainingMs: number;
+    totalMs: number;
+    pendingExpiration: boolean;
+  } | null {
+    if (
+      this.activeBuff === 'INVINCIBILITY' &&
+      (this.invincibilityRemainingMs > 0 || this.invincibilityPendingExpiration)
+    ) {
       return {
         remainingMs: this.invincibilityRemainingMs,
         totalMs: BUFF_CONFIG.INVINCIBILITY_DURATION_MS,
+        pendingExpiration: this.invincibilityPendingExpiration,
       };
     }
     if (this.activeBuff === 'MULTIPLIER_2X' && this.multiplier2xRemainingMs > 0) {
       return {
         remainingMs: this.multiplier2xRemainingMs,
         totalMs: BUFF_CONFIG.MULTIPLIER_2X_DURATION_MS,
+        pendingExpiration: false,
       };
     }
     return null;

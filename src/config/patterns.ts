@@ -32,6 +32,8 @@ export interface HazardPlacement {
   dimension: HazardDimension;
   /** Spike strip formation width preset (defaults to 'SINGLE' = 36px). */
   formation?: HazardFormation;
+  /** Optional resolved pixel width override (used by speed-responsive geometry). */
+  width?: number;
   /** Optional index into `pattern.platforms` to mount this hazard on top of that platform. */
   platformIndex?: number;
 }
@@ -269,12 +271,12 @@ export const OBSTACLE_PATTERNS: readonly ObstaclePattern[] = [
     name: 'Shared Triple Rhythm Tight',
     category: 'JUMP',
     intensity: 'HIGH',
-    width: 670,
+    width: 740,
     platforms: [],
     hazards: [
       { offsetX: 24, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'SINGLE' },
-      { offsetX: 304, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'SINGLE' },
-      { offsetX: 584, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'SINGLE' },
+      { offsetX: 340, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'SINGLE' },
+      { offsetX: 656, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'SINGLE' },
     ],
   },
   {
@@ -399,17 +401,17 @@ export const OBSTACLE_PATTERNS: readonly ObstaclePattern[] = [
     name: 'Dual-Dimension Sky Cascade',
     category: 'JUMP',
     intensity: 'HIGH',
-    width: 740,
+    width: 720,
     platforms: [
       { offsetX: 20, topOffsetFromGround: LOW, width: SHORT, dimension: 'BLUE' },
       { offsetX: 20, topOffsetFromGround: MID, width: SHORT, dimension: 'ORANGE' },
-      { offsetX: 215, topOffsetFromGround: HIGH, width: MED, dimension: 'BLUE' },
-      { offsetX: 215, topOffsetFromGround: SKY, width: MED, dimension: 'ORANGE' },
-      { offsetX: 520, topOffsetFromGround: LOW, width: MED, dimension: 'BLUE' },
-      { offsetX: 520, topOffsetFromGround: MID, width: MED, dimension: 'ORANGE' },
+      { offsetX: 205, topOffsetFromGround: HIGH, width: MED, dimension: 'BLUE' },
+      { offsetX: 205, topOffsetFromGround: SKY, width: MED, dimension: 'ORANGE' },
+      { offsetX: 496, topOffsetFromGround: LOW, width: MED, dimension: 'BLUE' },
+      { offsetX: 496, topOffsetFromGround: MID, width: MED, dimension: 'ORANGE' },
     ],
     hazards: [
-      { offsetX: 185, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
+      { offsetX: 170, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
     ],
   },
   {
@@ -542,12 +544,12 @@ export const OBSTACLE_PATTERNS: readonly ObstaclePattern[] = [
     name: 'Dual Long-Gap Short Stepping Pads',
     category: 'JUMP',
     intensity: 'HIGH',
-    width: 560,
+    width: 580,
     platforms: [
       { offsetX: 20, topOffsetFromGround: LOW, width: SHORT, dimension: 'BLUE' },
       { offsetX: 20, topOffsetFromGround: MID, width: SHORT, dimension: 'ORANGE' },
-      { offsetX: 270, topOffsetFromGround: LOW, width: SHORT, dimension: 'BLUE' },
-      { offsetX: 270, topOffsetFromGround: MID, width: SHORT, dimension: 'ORANGE' },
+      { offsetX: 296, topOffsetFromGround: LOW, width: SHORT, dimension: 'BLUE' },
+      { offsetX: 296, topOffsetFromGround: MID, width: SHORT, dimension: 'ORANGE' },
     ],
     hazards: [
       { offsetX: 120, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
@@ -1095,7 +1097,7 @@ export const OBSTACLE_PATTERNS: readonly ObstaclePattern[] = [
     ],
     hazards: [
       { offsetX: 30, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
-      { offsetX: 500, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
+      { offsetX: 465, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
     ],
   },
   {
@@ -1315,7 +1317,7 @@ export const OBSTACLE_PATTERNS: readonly ObstaclePattern[] = [
       { offsetX: 675, topOffsetFromGround: LOW, width: SHORT, dimension: 'ORANGE' },
     ],
     hazards: [
-      { offsetX: 120, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
+      { offsetX: 100, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
       { offsetX: 465, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
     ],
   },
@@ -1332,7 +1334,7 @@ export const OBSTACLE_PATTERNS: readonly ObstaclePattern[] = [
       { offsetX: 675, topOffsetFromGround: LOW, width: SHORT, dimension: 'BLUE' },
     ],
     hazards: [
-      { offsetX: 120, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
+      { offsetX: 100, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
       { offsetX: 465, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
     ],
   },
@@ -1509,7 +1511,7 @@ export const OBSTACLE_PATTERNS: readonly ObstaclePattern[] = [
     hazards: [
       { offsetX: 30, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
       { offsetX: 70, bottomOffsetFromGround: 0, dimension: 'ORANGE', formation: 'SINGLE', platformIndex: 2 },
-      { offsetX: 700, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
+      { offsetX: 660, bottomOffsetFromGround: 0, dimension: 'SHARED', formation: 'LONG_STRIP' },
     ],
   },
 

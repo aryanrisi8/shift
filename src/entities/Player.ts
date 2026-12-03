@@ -1,6 +1,5 @@
 import Phaser from 'phaser';
 import {
-  BUFF_CONFIG,
   DIMENSION_CONFIG,
   DIMENSION_PALETTES,
   PLAYER_CONFIG,
@@ -13,12 +12,13 @@ import {
 export interface PlayerBuffVisualState {
   activeBuff: ActiveBuffType | null;
   invincibilityRemainingMs: number;
+  invincibilityPendingExpiration: boolean;
   reviveProtectionRemainingMs: number;
 }
 
 export class Player extends Phaser.Physics.Arcade.Sprite {
   private readonly anchorX: number;
-  private readonly moveSpeed: number;
+  private moveSpeed: number;
   private readonly glow: Phaser.GameObjects.Image;
   private readonly shieldAura: Phaser.GameObjects.Image;
   private readonly invincibleAura: Phaser.GameObjects.Image;
@@ -40,10 +40,6 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   private displayedBuff: ActiveBuffType | null = null;
   private invincibilityWarnFlicker = false;
   private reviveFlicker = false;
-
-  private wingsRescueActive = false;
-  private wingsRescueLandingPhase = false;
-  private wingsRescueElapsedMs = 0;
 
   constructor(scene: Phaser.Scene, x: number, y: number) {
     super(scene, x, y, TEXTURE_KEYS.PLAYER);
@@ -146,54 +142,34 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     return body.blocked.down || body.touching.down;
   }
 
+  public isGroundedOnGroundSurface(): boolean {
+    if (!this.isGrounded()) {
+      return false;
+    }
+    const body = this.getArcadeBody();
+    const expectedGroundCenterY = WORLD_CONFIG.GROUND_Y - PLAYER_CONFIG.HEIGHT / 2;
+    return (
+      Math.abs(body.velocity.y) <= 5 &&
+      this.y >= expectedGroundCenterY - 4 &&
+      this.y <= expectedGroundCenterY + 4
+    );
+  }
+
+  public isFallingOrAirborne(): boolean {
+    const body = this.getArcadeBody();
+    return !this.isGrounded() || body.velocity.y > 5;
+  }
+
+  public isDead(): boolean {
+    return this.dead;
+  }
+
   public requestJump(): boolean {
-    if (this.dead || this.wingsRescueActive) {
+    if (this.dead) {
       return false;
     }
     this.jumpBufferRemainingMs = PLAYER_CONFIG.JUMP_BUFFER_MS;
     return this.tryConsumeJump();
-  }
-
-  public isWingsRescuing(): boolean {
-    return this.wingsRescueActive;
-  }
-
-  public isWingsGlidePhase(): boolean {
-    return this.wingsRescueActive && !this.wingsRescueLandingPhase;
-  }
-
-  public startWingsRescue(): void {
-    if (this.dead || this.wingsRescueActive) {
-      return;
-    }
-
-    this.wingsRescueActive = true;
-    this.wingsRescueLandingPhase = false;
-    this.wingsRescueElapsedMs = 0;
-    this.jumpBufferRemainingMs = 0;
-    this.jumpCount = 0;
-
-    const body = this.getArcadeBody();
-    body.setVelocity(0, 0);
-    body.setAllowGravity(false);
-
-    this.emitBurstTint(0x64ffda, 16);
-    this.syncVisualVisibility();
-  }
-
-  public getWingsRescueElapsedMs(): number {
-    return this.wingsRescueElapsedMs;
-  }
-
-  public transitionWingsRescueToLanding(): void {
-    if (!this.wingsRescueActive || this.wingsRescueLandingPhase) {
-      return;
-    }
-
-    this.wingsRescueLandingPhase = true;
-    const body = this.getArcadeBody();
-    body.setAllowGravity(true);
-    body.setVelocityY(90);
   }
 
   public tryJump(): boolean {
@@ -206,8 +182,6 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     }
 
     this.dead = true;
-    this.wingsRescueActive = false;
-    this.wingsRescueLandingPhase = false;
     this.jumpBufferRemainingMs = 0;
 
     const body = this.getArcadeBody();
@@ -227,9 +201,6 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
 
   public reviveAt(x: number, y: number): void {
     this.dead = false;
-    this.wingsRescueActive = false;
-    this.wingsRescueLandingPhase = false;
-    this.wingsRescueElapsedMs = 0;
     this.jumpBufferRemainingMs = 0;
     this.jumpCount = 0;
     this.wasGrounded = true;
@@ -255,7 +226,8 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   public syncBuffVisuals(state: PlayerBuffVisualState): void {
     this.displayedBuff = state.activeBuff;
     this.invincibilityWarnFlicker =
-      state.activeBuff === 'INVINCIBILITY' && state.invincibilityRemainingMs <= 900;
+      state.activeBuff === 'INVINCIBILITY' &&
+      (state.invincibilityRemainingMs <= 900 || state.invincibilityPendingExpiration);
     this.reviveFlicker = state.reviveProtectionRemainingMs > 0;
 
     this.syncVisualVisibility();
@@ -302,7 +274,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     const showShield = this.displayedBuff === 'SHIELD';
     const showInvincible = this.displayedBuff === 'INVINCIBILITY';
     const showMultiplier = this.displayedBuff === 'MULTIPLIER_2X';
-    const showWings = this.displayedBuff === 'WINGS' || this.wingsRescueActive;
+    const showWings = this.displayedBuff === 'WINGS';
 
     this.shieldAura.setVisible(showShield);
     this.invincibleAura.setVisible(showInvincible);
@@ -374,45 +346,6 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     }
 
     const body = this.getArcadeBody();
-
-    if (this.wingsRescueActive) {
-      this.wingsRescueElapsedMs += deltaSeconds * 1000;
-
-      if (!this.wingsRescueLandingPhase) {
-        const targetCruiseY =
-          WORLD_CONFIG.GROUND_Y - BUFF_CONFIG.WINGS_RESCUE_CRUISE_OFFSET_Y;
-        if (this.y > targetCruiseY) {
-          this.y = Math.max(targetCruiseY, this.y - 380 * deltaSeconds);
-        } else {
-          this.y = Phaser.Math.Linear(this.y, targetCruiseY, Math.min(1, deltaSeconds * 10));
-        }
-
-        if (this.x < this.anchorX) {
-          this.x = Math.min(this.anchorX, this.x + this.moveSpeed * 0.75 * deltaSeconds);
-        }
-        body.setVelocity(0, 0);
-        body.updateFromGameObject();
-        this.setAngle(-8);
-      } else {
-        this.setVelocityX(0);
-        const grounded = this.isGrounded();
-        if (grounded && body.velocity.y >= 0) {
-          this.wingsRescueActive = false;
-          this.wingsRescueLandingPhase = false;
-          this.jumpCount = 0;
-          this.wasGrounded = true;
-          this.setAngle(0);
-          this.emitFootBurst(7);
-          this.syncVisualVisibility();
-        } else {
-          this.setAngle(Phaser.Math.Linear(this.angle, 6, Math.min(1, deltaSeconds * 10)));
-        }
-      }
-
-      this.syncVisualPositions(deltaSeconds);
-      return;
-    }
-
     const grounded = this.isGrounded();
 
     if (this.jumpBufferRemainingMs > 0) {
@@ -480,18 +413,21 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
       }
     }
 
-    if (this.displayedBuff === 'WINGS' || this.wingsRescueActive) {
-      const wingScale = this.wingsRescueActive ? 1.38 : 1;
-      const flapSpeed = this.wingsRescueActive ? 0.03 : 0.014;
-      const flapAmp = this.wingsRescueActive ? 24 : 13;
-      const flap = Math.sin(now * flapSpeed) * flapAmp;
+    if (this.displayedBuff === 'WINGS') {
+      const flap = Math.sin(now * 0.015) * 14;
 
       this.wingLeft.setPosition(this.x - 13, this.y + 1);
       this.wingRight.setPosition(this.x + 13, this.y + 1);
-      this.wingLeft.setScale(wingScale);
-      this.wingRight.setScale(wingScale);
+      this.wingLeft.setScale(1);
+      this.wingRight.setScale(1);
       this.wingLeft.setAngle(this.angle - flap);
       this.wingRight.setAngle(this.angle + flap);
+    }
+  }
+
+  public setMoveSpeed(speed: number): void {
+    if (Number.isFinite(speed) && speed > 0) {
+      this.moveSpeed = speed;
     }
   }
 

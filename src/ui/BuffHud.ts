@@ -126,12 +126,18 @@ export class BuffHud {
     const timed = buffManager.getActiveTimedProgress();
     const reviveMs = buffManager.getReviveProtectionRemainingMs();
 
+    const pending = Boolean(timed?.pendingExpiration);
+
     // Update smooth bar width first using exact BuffManager time without touching text needlessly.
     if (timed) {
-      const ratio = Math.max(0, Math.min(1, timed.remainingMs / timed.totalMs));
       this.barTrack.setVisible(true);
       this.barFill.setVisible(true);
-      this.barFill.width = Math.max(2, BAR_MAX_WIDTH * ratio);
+      if (pending) {
+        this.barFill.width = BAR_MAX_WIDTH;
+      } else {
+        const ratio = Math.max(0, Math.min(1, timed.remainingMs / timed.totalMs));
+        this.barFill.width = Math.max(2, BAR_MAX_WIDTH * ratio);
+      }
     } else if (active === null && reviveMs > 0) {
       const ratio = Math.max(0, Math.min(1, reviveMs / 3000));
       this.barTrack.setVisible(true);
@@ -142,9 +148,9 @@ export class BuffHud {
       this.barFill.setVisible(false);
     }
 
-    const timedTenths = timed ? Math.ceil(timed.remainingMs / 100) : 0;
+    const timedTenths = timed && !pending ? Math.ceil(timed.remainingMs / 100) : 0;
     const reviveTenths = active === null && reviveMs > 0 ? Math.ceil(reviveMs / 100) : 0;
-    const key = `${active ?? 'NONE'}|${timedTenths}|${reviveTenths}`;
+    const key = `${active ?? 'NONE'}|${timedTenths}|${pending ? 'P' : 'A'}|${reviveTenths}`;
     if (key === this.lastVisualKey) {
       return;
     }
@@ -175,16 +181,18 @@ export class BuffHud {
     const theme = BUFF_THEMES[active];
     this.container.setAlpha(1);
     this.cardBg.setFillStyle(theme.bg, 0.92);
-    this.cardBg.setStrokeStyle(1.5, theme.accent, 0.95);
+    this.cardBg.setStrokeStyle(1.5, pending ? 0xffab40 : theme.accent, 0.95);
     this.icon.setTexture(theme.textureKey).setVisible(true);
     this.titleText.setPosition(GAME_CONFIG.WIDTH - 18 - 184 + 35, 66);
     this.titleText.setText(theme.label).setColor(theme.colorHex);
-    this.barFill.setFillStyle(theme.accent, 1);
+    this.barFill.setFillStyle(pending ? 0xffab40 : theme.accent, 1);
 
     if (active === 'SHIELD') {
       this.valueText.setText('1 HIT').setColor(theme.colorHex);
     } else if (active === 'WINGS') {
       this.valueText.setText('1 RESCUE').setColor(theme.colorHex);
+    } else if (pending) {
+      this.valueText.setText('SAFE EXIT').setColor('#ffab40');
     } else {
       this.valueText.setText(`${(timedTenths / 10).toFixed(1)}s`).setColor(theme.colorHex);
     }

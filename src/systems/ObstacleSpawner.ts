@@ -1,6 +1,9 @@
 import Phaser from 'phaser';
 import {
+  BUFF_CONFIG,
+  DIFFICULTY_CONFIG,
   DIMENSION_CONFIG,
+  GAME_CONFIG,
   HAZARD_FORMATIONS,
   SPAWN_CONFIG,
   WORLD_CONFIG,
@@ -8,7 +11,11 @@ import {
   type Dimension,
   type HazardDimension,
 } from '../config/constants';
-import type { GroundGapPlacement, ObstaclePattern } from '../config/patterns';
+import type {
+  GroundGapPlacement,
+  ObstaclePattern,
+  PatternIntensity,
+} from '../config/patterns';
 import { Collectible } from '../entities/Collectible';
 import { DimensionHazard } from '../entities/DimensionHazard';
 import { DimensionPlatform } from '../entities/DimensionPlatform';
@@ -17,11 +24,24 @@ import { PatternGenerator } from './PatternGenerator';
 
 export interface SpawnerDebugInfo {
   currentPatternId: string;
+  currentPatternIntensity: PatternIntensity | null;
+  isRecoveryPattern: boolean;
+  patternsSinceRecovery: number;
+  nextRecoveryThreshold: number;
+  scrollSpeed: number;
+  effectivePatternGapPx: number;
   activePlatforms: number;
   activeHazards: number;
   activeGroundSegments: number;
   activeCollectibles: number;
   nextSpawnX: number;
+  lastPatternSelectMs: number;
+  lastSpawnDurationMs: number;
+}
+
+function nowMs(): number {
+  const perf = globalThis.performance;
+  return perf ? perf.now() : Date.now();
 }
 
 export class ObstacleSpawner {
@@ -31,18 +51,20 @@ export class ObstacleSpawner {
   private readonly hazardGroup: Phaser.GameObjects.Group;
   private readonly groundGroup?: Phaser.GameObjects.Group;
   private readonly collectibleGroup?: Phaser.GameObjects.Group;
-  private readonly scrollSpeed: number;
+  private scrollSpeed: number;
 
   private readonly activePlatforms: DimensionPlatform[] = [];
   private readonly activeHazards: DimensionHazard[] = [];
   private readonly activeGroundSegments: GroundSegment[] = [];
   private readonly activeCollectibles: Collectible[] = [];
+  private readonly activeObstacleSequences: Array<{ startX: number; endX: number }> = [];
 
   private currentDimension: Dimension;
   private nextSpawnX: number = SPAWN_CONFIG.INITIAL_SPAWN_X;
   private worldScrolledX = 0;
   private elapsedMs = 0;
   private currentPatternId = 'none';
+  private lastSpawnDurationMs = 0;
 
   constructor(
     scene: Phaser.Scene,
@@ -93,6 +115,11 @@ export class ObstacleSpawner {
       collectible.scrollBy(deltaX, this.elapsedMs);
     }
 
+    for (const seq of this.activeObstacleSequences) {
+      seq.startX -= deltaX;
+      seq.endX -= deltaX;
+    }
+
     this.nextSpawnX -= deltaX;
 
     this.cleanupOffscreen();
@@ -115,14 +142,40 @@ export class ObstacleSpawner {
     }
   }
 
+  public setScrollSpeed(speed: number): void {
+    if (Number.isFinite(speed) && speed > 0) {
+      this.scrollSpeed = speed;
+    }
+  }
+
+  public getScrollSpeed(): number {
+    return this.scrollSpeed;
+  }
+
+  public getEffectivePatternGapPx(): number {
+    return Math.max(
+      SPAWN_CONFIG.MIN_PATTERN_GAP_PX,
+      Math.round(this.scrollSpeed * DIFFICULTY_CONFIG.MIN_PATTERN_GAP_TIME_SEC)
+    );
+  }
+
   public getDebugInfo(): SpawnerDebugInfo {
+    const genState = this.generator.getSelectionState();
     return {
       currentPatternId: this.currentPatternId,
+      currentPatternIntensity: genState.lastIntensity,
+      isRecoveryPattern: genState.lastPatternWasRecovery,
+      patternsSinceRecovery: genState.patternsSinceRecovery,
+      nextRecoveryThreshold: genState.nextRecoveryThreshold,
+      scrollSpeed: Number(this.scrollSpeed.toFixed(1)),
+      effectivePatternGapPx: this.getEffectivePatternGapPx(),
       activePlatforms: this.activePlatforms.length,
       activeHazards: this.activeHazards.length,
       activeGroundSegments: this.activeGroundSegments.length,
       activeCollectibles: this.activeCollectibles.length,
       nextSpawnX: Math.round(this.nextSpawnX),
+      lastPatternSelectMs: genState.lastSelectionMs,
+      lastSpawnDurationMs: Number(this.lastSpawnDurationMs.toFixed(2)),
     };
   }
 
@@ -178,16 +231,90 @@ export class ObstacleSpawner {
     return safeY;
   }
 
-  public hasSafeWingsLandingGround(playerCenterX: number, playerHalfW: number): boolean {
+  public hasSolidGroundSpan(leftX: number, rightX: number): boolean {
     if (!this.groundGroup) {
       return true;
     }
 
-    const needLeft = playerCenterX - playerHalfW;
-    const needRight = playerCenterX + playerHalfW + 64;
+    let coveredUntil = leftX;
+    let progressed = true;
+    while (coveredUntil < rightX && progressed) {
+      progressed = false;
+      for (const seg of this.activeGroundSegments) {
+        const segLeft = seg.x;
+        const segRight = seg.getRightX();
+        if (segLeft <= coveredUntil + 2 && segRight > coveredUntil) {
+          coveredUntil = segRight;
+          progressed = true;
+          if (coveredUntil >= rightX) {
+            return true;
+          }
+        }
+      }
+    }
+
+    return coveredUntil >= rightX;
+  }
+
+  public hasAnyGroundSegmentOverlap(leftX: number, rightX: number): boolean {
+    if (!this.groundGroup) {
+      return true;
+    }
+
     return this.activeGroundSegments.some(
-      (seg) => seg.x <= needLeft && seg.getRightX() >= needRight
+      (seg) => seg.getRightX() > leftX && seg.x < rightX
     );
+  }
+
+  public hasSafeGroundFootprint(
+    playerCenterX: number,
+    playerHalfW: number,
+    marginPx = 6
+  ): boolean {
+    return this.hasSolidGroundSpan(
+      playerCenterX - playerHalfW - marginPx,
+      playerCenterX + playerHalfW + marginPx
+    );
+  }
+
+  public isSafeForInvincibilityExpiration(
+    playerCenterX: number,
+    playerHalfW: number,
+    scrollSpeed: number,
+    isGroundedOnGround: boolean,
+    isFallingOrAirborne: boolean
+  ): boolean {
+    if (!isGroundedOnGround || isFallingOrAirborne) {
+      return false;
+    }
+
+    const lookaheadPx = Math.max(0, scrollSpeed) * BUFF_CONFIG.SAFE_EXPIRATION_LOOKAHEAD_SEC;
+    const playerLeft = playerCenterX - playerHalfW;
+    const playerRight = playerCenterX + playerHalfW;
+    const checkLeft = playerLeft - 6;
+    const checkRight = playerRight + lookaheadPx;
+
+    if (!this.hasSolidGroundSpan(checkLeft, checkRight)) {
+      return false;
+    }
+
+    for (const seq of this.activeObstacleSequences) {
+      if (seq.startX <= playerRight + 8 && seq.endX >= playerLeft - 8) {
+        return false;
+      }
+    }
+
+    for (const hazard of this.activeHazards) {
+      if (!hazard.isDimensionActive()) {
+        continue;
+      }
+      const halfW = hazard.width / 2;
+      if (hazard.x + halfW >= playerLeft - 16 && hazard.x - halfW <= checkRight) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   public spawnTestCollectible(
@@ -269,6 +396,7 @@ export class ObstacleSpawner {
   }
 
   public destroy(): void {
+    this.activeObstacleSequences.length = 0;
     if (this.groundGroup) {
       this.clearManagedEntities(this.activeGroundSegments, this.groundGroup);
     }
@@ -298,15 +426,21 @@ export class ObstacleSpawner {
   }
 
   private spawnUntilAhead(): void {
-    while (this.nextSpawnX < SPAWN_CONFIG.SPAWN_AHEAD_X) {
+    const startedAt = nowMs();
+    const spawnAheadX = Math.max(
+      SPAWN_CONFIG.SPAWN_AHEAD_X,
+      GAME_CONFIG.WIDTH + Math.round(this.scrollSpeed * 1.4)
+    );
+    while (this.nextSpawnX < spawnAheadX) {
       const pattern = this.generator.nextPattern();
       this.spawnPattern(pattern);
     }
+    this.lastSpawnDurationMs = nowMs() - startedAt;
   }
 
   private spawnPattern(pattern: ObstaclePattern): void {
     const originX = this.nextSpawnX;
-    const nextOriginX = originX + pattern.width + SPAWN_CONFIG.MIN_PATTERN_GAP_PX;
+    const nextOriginX = originX + pattern.width + this.getEffectivePatternGapPx();
     const platformHalfH = DIMENSION_CONFIG.PLATFORM_HEIGHT / 2;
     const hazardHalfH = DIMENSION_CONFIG.HAZARD_HEIGHT / 2;
 
@@ -334,7 +468,7 @@ export class ObstacleSpawner {
     }
 
     for (const spec of pattern.hazards) {
-      const hazardWidth = HAZARD_FORMATIONS[spec.formation ?? 'SINGLE'];
+      const hazardWidth = spec.width ?? HAZARD_FORMATIONS[spec.formation ?? 'SINGLE'];
       const hazardHalfW = hazardWidth / 2;
 
       let centerX: number;
@@ -398,8 +532,38 @@ export class ObstacleSpawner {
       }
     }
 
+    this.recordObstacleSequenceSpan(originX, pattern);
     this.nextSpawnX = nextOriginX;
     this.currentPatternId = pattern.id;
+  }
+
+  private recordObstacleSequenceSpan(originX: number, pattern: ObstaclePattern): void {
+    let minOffset = Infinity;
+    let maxOffset = -Infinity;
+
+    for (const spec of pattern.hazards) {
+      const hazardWidth = spec.width ?? HAZARD_FORMATIONS[spec.formation ?? 'SINGLE'];
+      const hostSpec =
+        spec.platformIndex !== undefined ? pattern.platforms[spec.platformIndex] : undefined;
+      const start = hostSpec ? hostSpec.offsetX + spec.offsetX : spec.offsetX;
+      const end = start + hazardWidth;
+      if (start < minOffset) minOffset = start;
+      if (end > maxOffset) maxOffset = end;
+    }
+
+    if (pattern.gaps) {
+      for (const gap of pattern.gaps) {
+        if (gap.offsetX < minOffset) minOffset = gap.offsetX;
+        if (gap.offsetX + gap.width > maxOffset) maxOffset = gap.offsetX + gap.width;
+      }
+    }
+
+    if (Number.isFinite(minOffset) && Number.isFinite(maxOffset)) {
+      this.activeObstacleSequences.push({
+        startX: originX + minOffset,
+        endX: originX + maxOffset,
+      });
+    }
   }
 
   private spawnGroundSpansForPattern(
@@ -513,6 +677,13 @@ export class ObstacleSpawner {
           this.collectibleGroup.remove(collectible, true, true);
           this.activeCollectibles.splice(i, 1);
         }
+      }
+    }
+
+    for (let i = this.activeObstacleSequences.length - 1; i >= 0; i--) {
+      const seq = this.activeObstacleSequences[i];
+      if (!seq || seq.endX < leftEdge) {
+        this.activeObstacleSequences.splice(i, 1);
       }
     }
   }

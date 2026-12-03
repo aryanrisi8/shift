@@ -10,10 +10,27 @@ import {
   type PatternCategory,
   type PatternIntensity,
 } from '../config/patterns';
+import { resolvePatternGeometryForSpeed } from '../config/patternGeometry';
+import type { DifficultyManager } from './DifficultyManager';
 
 export interface PatternGeneratorOptions {
   patterns?: readonly ObstaclePattern[];
   seed?: number;
+  difficultyManager?: DifficultyManager;
+}
+
+export interface PatternGeneratorDebugState {
+  lastPatternId: string | null;
+  lastIntensity: PatternIntensity | null;
+  lastPatternWasRecovery: boolean;
+  patternsSinceRecovery: number;
+  nextRecoveryThreshold: number;
+  lastSelectionMs: number;
+}
+
+function nowMs(): number {
+  const perf = globalThis.performance;
+  return perf ? perf.now() : Date.now();
 }
 
 type LeadDimension = Dimension | 'NEUTRAL';
@@ -35,11 +52,13 @@ export class PatternGenerator {
   private readonly patterns: readonly ObstaclePattern[];
   private readonly recoveryPatterns: readonly ObstaclePattern[];
   private readonly actionPatterns: readonly ObstaclePattern[];
+  private readonly difficultyManager?: DifficultyManager;
   private rngState: number;
 
   private lastPatternId: string | null = null;
   private lastRecoveryId: string | null = null;
   private lastIntensity: PatternIntensity | null = null;
+  private lastPatternWasRecovery = false;
 
   private readonly recentIds: string[] = [];
   private readonly recentCategories: PatternCategory[] = [];
@@ -51,11 +70,13 @@ export class PatternGenerator {
   private patternsSinceHeart = 0;
   private patternsSinceWings = 0;
   private nextRecoveryThreshold: number;
+  private lastSelectionMs = 0;
 
   constructor(options: PatternGeneratorOptions = {}) {
     this.patterns = options.patterns ?? OBSTACLE_PATTERNS;
     this.recoveryPatterns = this.patterns.filter((p) => p.category === 'RECOVERY');
     this.actionPatterns = this.patterns.filter((p) => p.category !== 'RECOVERY');
+    this.difficultyManager = options.difficultyManager;
 
     const initialSeed = options.seed ?? Date.now();
     this.rngState = (initialSeed >>> 0) || 1;
@@ -63,24 +84,30 @@ export class PatternGenerator {
   }
 
   public nextPattern(): ObstaclePattern {
-    // Open runs with a fair, approachable LOW-intensity action pattern.
-    if (this.lastPatternId === null) {
-      const openers = this.actionPatterns.filter((p) => p.intensity === 'LOW');
-      const pool = openers.length > 0 ? openers : this.actionPatterns;
-      return this.commitSelection(this.pickWeighted(pool), false);
-    }
+    const startedAt = nowMs();
+    let selected: ObstaclePattern;
 
-    // Insert recovery corridors at varied intervals or probabilistically after intense sequences.
-    if (this.shouldInsertRecovery()) {
-      const recoveryPool = this.recoveryPatterns.filter(
+    // Open runs with a fair, approachable LOW-intensity action pattern valid at current speed.
+    if (this.lastPatternId === null) {
+      const speedSafeAction = this.getSpeedAllowedPool(this.actionPatterns);
+      const openers = speedSafeAction.filter((p) => p.intensity === 'LOW');
+      const pool = openers.length > 0 ? openers : speedSafeAction;
+      selected = this.commitSelection(this.pickWeighted(pool), false);
+    } else if (this.shouldInsertRecovery()) {
+      // Insert recovery corridors at varied intervals or probabilistically after intense sequences.
+      const speedSafeRecovery = this.getSpeedAllowedPool(this.recoveryPatterns);
+      const recoveryPool = speedSafeRecovery.filter(
         (p) => p.id !== this.lastRecoveryId
       );
-      const pool = recoveryPool.length > 0 ? recoveryPool : this.recoveryPatterns;
-      return this.commitSelection(this.pickWeighted(pool), true);
+      const pool = recoveryPool.length > 0 ? recoveryPool : speedSafeRecovery;
+      selected = this.commitSelection(this.pickWeighted(pool), true);
+    } else {
+      const candidates = this.selectActionCandidates();
+      selected = this.commitSelection(this.pickWeighted(candidates), false);
     }
 
-    const candidates = this.selectActionCandidates();
-    return this.commitSelection(this.pickWeighted(candidates), false);
+    this.lastSelectionMs = nowMs() - startedAt;
+    return selected;
   }
 
   public reset(seed?: number): void {
@@ -90,6 +117,8 @@ export class PatternGenerator {
     this.lastPatternId = null;
     this.lastRecoveryId = null;
     this.lastIntensity = null;
+    this.lastPatternWasRecovery = false;
+    this.lastSelectionMs = 0;
     this.recentIds.length = 0;
     this.recentCategories.length = 0;
     this.recentLeadDimensions.length = 0;
@@ -101,6 +130,24 @@ export class PatternGenerator {
     this.nextRecoveryThreshold = this.pickRecoveryThreshold();
   }
 
+  public getSelectionState(): PatternGeneratorDebugState {
+    return {
+      lastPatternId: this.lastPatternId,
+      lastIntensity: this.lastIntensity,
+      lastPatternWasRecovery: this.lastPatternWasRecovery,
+      patternsSinceRecovery: this.patternsSinceRecovery,
+      nextRecoveryThreshold: this.nextRecoveryThreshold,
+      lastSelectionMs: Number(this.lastSelectionMs.toFixed(2)),
+    };
+  }
+
+  private getSpeedAllowedPool(source: readonly ObstaclePattern[]): readonly ObstaclePattern[] {
+    if (!this.difficultyManager) {
+      return source;
+    }
+    return this.difficultyManager.getAllowedPatterns(source);
+  }
+
   private shouldInsertRecovery(): boolean {
     if (this.recoveryPatterns.length === 0) {
       return false;
@@ -110,10 +157,16 @@ export class PatternGenerator {
       return true;
     }
 
+    const weights = this.difficultyManager?.getPatternWeights();
+    const minInterval =
+      weights?.recoveryMinInterval ?? SPAWN_CONFIG.BREATHING_INTERVAL_MIN;
+    const earlyChance =
+      weights?.earlyRecoveryChance ?? EARLY_RECOVERY_CHANCE_AFTER_HIGH;
+
     if (
-      this.patternsSinceRecovery >= SPAWN_CONFIG.BREATHING_INTERVAL_MIN &&
+      this.patternsSinceRecovery >= minInterval &&
       this.lastIntensity === 'HIGH' &&
-      this.random() < EARLY_RECOVERY_CHANCE_AFTER_HIGH
+      this.random() < earlyChance
     ) {
       return true;
     }
@@ -148,7 +201,9 @@ export class PatternGenerator {
       return true;
     };
 
-    const strict = this.actionPatterns.filter((p) => {
+    const allowedPool = this.getSpeedAllowedPool(this.actionPatterns);
+
+    const strict = allowedPool.filter((p) => {
       if (this.recentIds.includes(p.id)) {
         return false;
       }
@@ -165,7 +220,7 @@ export class PatternGenerator {
       return strict;
     }
 
-    const relaxedHistory = this.actionPatterns.filter((p) => {
+    const relaxedHistory = allowedPool.filter((p) => {
       if (p.id === this.lastPatternId) {
         return false;
       }
@@ -182,8 +237,8 @@ export class PatternGenerator {
       return relaxedHistory;
     }
 
-    const nonConsecutive = this.actionPatterns.filter((p) => p.id !== this.lastPatternId);
-    return nonConsecutive.length > 0 ? nonConsecutive : this.patterns;
+    const nonConsecutive = allowedPool.filter((p) => p.id !== this.lastPatternId);
+    return nonConsecutive.length > 0 ? nonConsecutive : allowedPool;
   }
 
   private pickWeighted(candidates: readonly ObstaclePattern[]): ObstaclePattern {
@@ -219,6 +274,18 @@ export class PatternGenerator {
 
   private computeWeight(pattern: ObstaclePattern): number {
     let weight = (pattern.weight ?? 1) * CATEGORY_BASE_WEIGHTS[pattern.category];
+
+    if (this.difficultyManager) {
+      const dw = this.difficultyManager.getPatternWeights();
+      weight *= dw.categoryWeights[pattern.category];
+      weight *= dw.intensityWeights[pattern.intensity];
+      if (pattern.platforms.length > 0) {
+        weight *= dw.elevatedBonus;
+      }
+      if (pattern.gaps && pattern.gaps.length > 0) {
+        weight *= dw.gapBonus;
+      }
+    }
 
     // Favor under-used patterns over long runs without forcing a deterministic cycle.
     const count = this.selectionCounts.get(pattern.id) ?? 0;
@@ -274,6 +341,7 @@ export class PatternGenerator {
   private commitSelection(pattern: ObstaclePattern, isRecovery: boolean): ObstaclePattern {
     this.lastPatternId = pattern.id;
     this.lastIntensity = pattern.intensity;
+    this.lastPatternWasRecovery = isRecovery;
     this.selectionCounts.set(pattern.id, (this.selectionCounts.get(pattern.id) ?? 0) + 1);
 
     const hasReward = Boolean(pattern.collectibles && pattern.collectibles.length > 0);
@@ -309,12 +377,15 @@ export class PatternGenerator {
       }
     }
 
-    return pattern;
+    return this.difficultyManager
+      ? resolvePatternGeometryForSpeed(pattern, this.difficultyManager.getScrollSpeed())
+      : pattern;
   }
 
   private pickRecoveryThreshold(): number {
-    const min = SPAWN_CONFIG.BREATHING_INTERVAL_MIN;
-    const max = SPAWN_CONFIG.BREATHING_INTERVAL_MAX;
+    const weights = this.difficultyManager?.getPatternWeights();
+    const min = weights?.recoveryMinInterval ?? SPAWN_CONFIG.BREATHING_INTERVAL_MIN;
+    const max = weights?.recoveryMaxInterval ?? SPAWN_CONFIG.BREATHING_INTERVAL_MAX;
     return min + Math.floor(this.random() * (max - min + 1));
   }
 
