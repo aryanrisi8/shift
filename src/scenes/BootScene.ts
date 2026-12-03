@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import {
+  COLLECTIBLE_CONFIG,
   COLORS,
   DIMENSION_CONFIG,
   DIMENSION_PALETTES,
@@ -22,6 +23,8 @@ export class BootScene extends Phaser.Scene {
     this.createMidSilhouetteTextures();
     this.createPlatformTextures();
     this.createHazardTextures();
+    this.createCollectibleTextures();
+    this.createPlayerAuraTextures();
     this.createParticleTexture();
 
     this.scene.start(SCENE_KEYS.GAME);
@@ -393,6 +396,232 @@ export class BootScene extends Phaser.Scene {
     sharedGfx.fillRect(0, h - 2, w, 2);
     sharedGfx.generateTexture(TEXTURE_KEYS.HAZARD_SHARED, w, h);
     sharedGfx.destroy();
+  }
+
+  private createCollectibleTextures(): void {
+    const size = COLLECTIBLE_CONFIG.SIZE;
+    const c = size / 2;
+
+    // 1. HEART: glowing red/pink geometric heart
+    const heart = this.make.graphics({ x: 0, y: 0 }, false);
+    heart.fillStyle(0xff2e63, 0.2);
+    heart.fillCircle(c, c, 14);
+    heart.fillStyle(0xff2e63, 1);
+    heart.fillCircle(c - 4.5, c - 3, 5.5);
+    heart.fillCircle(c + 4.5, c - 3, 5.5);
+    heart.fillTriangle(c - 9.5, c - 1, c + 9.5, c - 1, c, c + 10);
+    heart.lineStyle(1.5, 0xffb3c9, 0.95);
+    heart.beginPath();
+    heart.moveTo(c - 7.5, c - 5);
+    heart.lineTo(c - 3.5, c - 6.5);
+    heart.strokePath();
+    heart.generateTexture(TEXTURE_KEYS.COLLECTIBLE_HEART, size, size);
+    heart.destroy();
+
+    // 2. SHIELD: distinct translucent blue hexagonal shield emblem
+    const shield = this.make.graphics({ x: 0, y: 0 }, false);
+    shield.fillStyle(0x2997ff, 0.2);
+    shield.fillCircle(c, c, 14);
+    shield.fillStyle(0x0a254d, 1);
+    shield.beginPath();
+    shield.moveTo(c, 4);
+    shield.lineTo(size - 5, 8);
+    shield.lineTo(size - 6, 17);
+    shield.lineTo(c, size - 4);
+    shield.lineTo(6, 17);
+    shield.lineTo(5, 8);
+    shield.closePath();
+    shield.fillPath();
+    shield.lineStyle(2, 0x29b6ff, 1);
+    shield.strokePath();
+    shield.fillStyle(0x80d8ff, 0.95);
+    shield.fillRect(c - 1.5, 9, 3, 12);
+    shield.fillRect(c - 5, 13, 10, 3);
+    shield.generateTexture(TEXTURE_KEYS.COLLECTIBLE_SHIELD, size, size);
+    shield.destroy();
+
+    // 3. INVINCIBILITY: flowing golden-yellow star energy core
+    const inv = this.make.graphics({ x: 0, y: 0 }, false);
+    inv.fillStyle(0xffe600, 0.24);
+    inv.fillCircle(c, c, 14);
+    inv.lineStyle(2, 0xffe600, 1);
+    inv.strokeCircle(c, c, 11);
+    inv.fillStyle(0xfff59d, 1);
+    inv.fillTriangle(c, 3, c - 3.5, c, c + 3.5, c);
+    inv.fillTriangle(c, size - 3, c - 3.5, c, c + 3.5, c);
+    inv.fillTriangle(3, c, c, c - 3.5, c, c + 3.5);
+    inv.fillTriangle(size - 3, c, c, c - 3.5, c, c + 3.5);
+    inv.fillStyle(0xffffff, 1);
+    inv.fillCircle(c, c, 3.5);
+    inv.generateTexture(TEXTURE_KEYS.COLLECTIBLE_INVINCIBILITY, size, size);
+    inv.destroy();
+
+    // 4. 2X MULTIPLIER: golden octagonal X2 emblem
+    const mult = this.make.graphics({ x: 0, y: 0 }, false);
+    mult.fillStyle(0xffc400, 0.2);
+    mult.fillCircle(c, c, 14);
+    mult.fillStyle(0x362204, 1);
+    mult.beginPath();
+    mult.moveTo(c, 3);
+    mult.lineTo(size - 3, c);
+    mult.lineTo(c, size - 3);
+    mult.lineTo(3, c);
+    mult.closePath();
+    mult.fillPath();
+    mult.lineStyle(2, 0xffd54f, 1);
+    mult.strokePath();
+    // Draw crisp "2X" inside badge
+    mult.lineStyle(2, 0xfff3c4, 1);
+    // "2" on left
+    mult.beginPath();
+    mult.moveTo(7.5, 12);
+    mult.lineTo(13, 12);
+    mult.lineTo(13, 15);
+    mult.lineTo(7.5, 18.5);
+    mult.lineTo(13, 18.5);
+    // "X" on right
+    mult.moveTo(16, 11.5);
+    mult.lineTo(22, 18.5);
+    mult.moveTo(22, 11.5);
+    mult.lineTo(16, 18.5);
+    mult.strokePath();
+    mult.generateTexture(TEXTURE_KEYS.COLLECTIBLE_2X, size, size);
+    mult.destroy();
+
+    // 5. MYSTERY (?): purple glowing orb with question mark
+    const mystery = this.make.graphics({ x: 0, y: 0 }, false);
+    mystery.fillStyle(0xb968ff, 0.24);
+    mystery.fillCircle(c, c, 14);
+    mystery.fillStyle(0x280d45, 1);
+    mystery.fillCircle(c, c, 11);
+    mystery.lineStyle(2, 0xc77dff, 1);
+    mystery.strokeCircle(c, c, 11);
+    // Crisp "?" vector strokes
+    mystery.lineStyle(2.2, 0xf3e5ff, 1);
+    mystery.beginPath();
+    mystery.moveTo(11.5, 11.5);
+    mystery.lineTo(13, 9);
+    mystery.lineTo(17, 9);
+    mystery.lineTo(18.5, 11.5);
+    mystery.lineTo(15, 15);
+    mystery.lineTo(15, 17);
+    mystery.strokePath();
+    mystery.fillStyle(0xf3e5ff, 1);
+    mystery.fillRect(14, 19.5, 2.5, 2.5);
+    mystery.generateTexture(TEXTURE_KEYS.COLLECTIBLE_MYSTERY, size, size);
+    mystery.destroy();
+
+    // 6. WINGS: bright aero-mint/white twin geometric wings
+    const wings = this.make.graphics({ x: 0, y: 0 }, false);
+    wings.fillStyle(0x64ffda, 0.2);
+    wings.fillCircle(c, c, 14);
+    wings.fillStyle(0xe0fff8, 1);
+    wings.lineStyle(1.6, 0x64ffda, 1);
+    // Left wing
+    wings.beginPath();
+    wings.moveTo(c - 2, c + 3);
+    wings.lineTo(3, c - 6);
+    wings.lineTo(5, c - 1);
+    wings.lineTo(3, c + 2);
+    wings.lineTo(c - 3, c + 5);
+    wings.closePath();
+    wings.fillPath();
+    wings.strokePath();
+    // Right wing
+    wings.beginPath();
+    wings.moveTo(c + 2, c + 3);
+    wings.lineTo(size - 3, c - 6);
+    wings.lineTo(size - 5, c - 1);
+    wings.lineTo(size - 3, c + 2);
+    wings.lineTo(c + 3, c + 5);
+    wings.closePath();
+    wings.fillPath();
+    wings.strokePath();
+    wings.generateTexture(TEXTURE_KEYS.COLLECTIBLE_WINGS, size, size);
+    wings.destroy();
+  }
+
+  private createPlayerAuraTextures(): void {
+    // Blue translucent hexagonal barrier for Shield
+    const shieldSize = 58;
+    const sc = shieldSize / 2;
+    const shieldAura = this.make.graphics({ x: 0, y: 0 }, false);
+    const hexR = 25;
+    shieldAura.fillStyle(0x1e88ff, 0.14);
+    shieldAura.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 3) * i - Math.PI / 6;
+      const px = sc + Math.cos(a) * hexR;
+      const py = sc + Math.sin(a) * hexR;
+      if (i === 0) shieldAura.moveTo(px, py);
+      else shieldAura.lineTo(px, py);
+    }
+    shieldAura.closePath();
+    shieldAura.fillPath();
+    shieldAura.lineStyle(2.5, 0x29b6ff, 0.95);
+    shieldAura.strokePath();
+    shieldAura.lineStyle(1.2, 0x80d8ff, 0.7);
+    shieldAura.strokeCircle(sc, sc, 21);
+    shieldAura.generateTexture(TEXTURE_KEYS.PLAYER_SHIELD_AURA, shieldSize, shieldSize);
+    shieldAura.destroy();
+
+    // Flowing yellow/gold orbiting energy arcs for Invincibility
+    const invSize = 64;
+    const ic = invSize / 2;
+    const invAura = this.make.graphics({ x: 0, y: 0 }, false);
+    invAura.fillStyle(0xffe600, 0.12);
+    invAura.fillCircle(ic, ic, 27);
+    invAura.lineStyle(3, 0xffe600, 0.96);
+    invAura.beginPath();
+    invAura.arc(ic, ic, 24, 0.1, Math.PI * 0.85, false);
+    invAura.strokePath();
+    invAura.beginPath();
+    invAura.arc(ic, ic, 24, Math.PI + 0.1, Math.PI * 1.85, false);
+    invAura.strokePath();
+    invAura.lineStyle(2, 0xfff59d, 0.9);
+    invAura.beginPath();
+    invAura.arc(ic, ic, 29, Math.PI * 0.35, Math.PI * 0.95, false);
+    invAura.strokePath();
+    invAura.beginPath();
+    invAura.arc(ic, ic, 29, Math.PI * 1.35, Math.PI * 1.95, false);
+    invAura.strokePath();
+    invAura.generateTexture(TEXTURE_KEYS.PLAYER_INVINCIBLE_AURA, invSize, invSize);
+    invAura.destroy();
+
+    // Left & right physical wing textures for Wings buff
+    const wingW = 18;
+    const wingH = 22;
+    const leftWing = this.make.graphics({ x: 0, y: 0 }, false);
+    leftWing.fillStyle(0xdffef5, 0.96);
+    leftWing.lineStyle(1.6, 0x64ffda, 1);
+    leftWing.beginPath();
+    leftWing.moveTo(wingW - 1, wingH * 0.65);
+    leftWing.lineTo(2, 2);
+    leftWing.lineTo(6, wingH * 0.45);
+    leftWing.lineTo(1, wingH * 0.58);
+    leftWing.lineTo(8, wingH * 0.78);
+    leftWing.lineTo(wingW - 1, wingH * 0.85);
+    leftWing.closePath();
+    leftWing.fillPath();
+    leftWing.strokePath();
+    leftWing.generateTexture(TEXTURE_KEYS.PLAYER_WING_LEFT, wingW, wingH);
+    leftWing.destroy();
+
+    const rightWing = this.make.graphics({ x: 0, y: 0 }, false);
+    rightWing.fillStyle(0xdffef5, 0.96);
+    rightWing.lineStyle(1.6, 0x64ffda, 1);
+    rightWing.beginPath();
+    rightWing.moveTo(1, wingH * 0.65);
+    rightWing.lineTo(wingW - 2, 2);
+    rightWing.lineTo(wingW - 6, wingH * 0.45);
+    rightWing.lineTo(wingW - 1, wingH * 0.58);
+    rightWing.lineTo(wingW - 8, wingH * 0.78);
+    rightWing.lineTo(1, wingH * 0.85);
+    rightWing.closePath();
+    rightWing.fillPath();
+    rightWing.strokePath();
+    rightWing.generateTexture(TEXTURE_KEYS.PLAYER_WING_RIGHT, wingW, wingH);
+    rightWing.destroy();
   }
 
   private createParticleTexture(): void {

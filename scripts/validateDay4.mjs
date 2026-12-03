@@ -97,6 +97,8 @@ class MockTileSprite {
   setTexture(k) { this.textureKey = k; return this; }
   setAlpha() { return this; }
   setDepth() { return this; }
+  setVisible() { return this; }
+  setSize(w, h) { this.width = w; this.height = h; return this; }
   destroy() {
     if (!this.scene) return;
     this.destroyed = true;
@@ -137,6 +139,11 @@ class MockGroup {
 const phaserMock = {
   GameObjects: {
     TileSprite: MockTileSprite,
+  },
+  Physics: {
+    Arcade: {
+      Sprite: MockTileSprite,
+    },
   },
 };
 

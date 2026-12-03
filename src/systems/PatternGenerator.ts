@@ -1,4 +1,9 @@
-import { SPAWN_CONFIG, type Dimension, type HazardDimension } from '../config/constants';
+import {
+  COLLECTIBLE_CONFIG,
+  SPAWN_CONFIG,
+  type Dimension,
+  type HazardDimension,
+} from '../config/constants';
 import {
   OBSTACLE_PATTERNS,
   type ObstaclePattern,
@@ -42,6 +47,9 @@ export class PatternGenerator {
   private readonly selectionCounts = new Map<string, number>();
 
   private patternsSinceRecovery = 0;
+  private patternsSinceReward = 0;
+  private patternsSinceHeart = 0;
+  private patternsSinceWings = 0;
   private nextRecoveryThreshold: number;
 
   constructor(options: PatternGeneratorOptions = {}) {
@@ -87,6 +95,9 @@ export class PatternGenerator {
     this.recentLeadDimensions.length = 0;
     this.selectionCounts.clear();
     this.patternsSinceRecovery = 0;
+    this.patternsSinceReward = 0;
+    this.patternsSinceHeart = 0;
+    this.patternsSinceWings = 0;
     this.nextRecoveryThreshold = this.pickRecoveryThreshold();
   }
 
@@ -111,11 +122,40 @@ export class PatternGenerator {
   }
 
   private selectActionCandidates(): readonly ObstaclePattern[] {
+    const canSpawnReward =
+      this.patternsSinceReward >= COLLECTIBLE_CONFIG.MIN_PATTERNS_BETWEEN_REWARDS;
+    const canSpawnHeart =
+      canSpawnReward &&
+      this.patternsSinceHeart >= COLLECTIBLE_CONFIG.MIN_PATTERNS_BETWEEN_HEARTS;
+    const canSpawnWings =
+      canSpawnReward &&
+      this.patternsSinceWings >= COLLECTIBLE_CONFIG.MIN_PATTERNS_BETWEEN_WINGS;
+
+    const isRewardAllowed = (p: ObstaclePattern): boolean => {
+      const collectibles = p.collectibles;
+      if (!collectibles || collectibles.length === 0) {
+        return true;
+      }
+      if (!canSpawnReward) {
+        return false;
+      }
+      if (!canSpawnHeart && collectibles.some((c) => c.type === 'HEART')) {
+        return false;
+      }
+      if (!canSpawnWings && collectibles.some((c) => c.type === 'WINGS')) {
+        return false;
+      }
+      return true;
+    };
+
     const strict = this.actionPatterns.filter((p) => {
       if (this.recentIds.includes(p.id)) {
         return false;
       }
       if (this.lastIntensity === 'HIGH' && p.intensity === 'HIGH') {
+        return false;
+      }
+      if (!isRewardAllowed(p)) {
         return false;
       }
       return true;
@@ -130,6 +170,9 @@ export class PatternGenerator {
         return false;
       }
       if (this.lastIntensity === 'HIGH' && p.intensity === 'HIGH') {
+        return false;
+      }
+      if (!isRewardAllowed(p)) {
         return false;
       }
       return true;
@@ -233,12 +276,22 @@ export class PatternGenerator {
     this.lastIntensity = pattern.intensity;
     this.selectionCounts.set(pattern.id, (this.selectionCounts.get(pattern.id) ?? 0) + 1);
 
+    const hasReward = Boolean(pattern.collectibles && pattern.collectibles.length > 0);
+    const hasHeart = Boolean(pattern.collectibles?.some((c) => c.type === 'HEART'));
+    const hasWings = Boolean(pattern.collectibles?.some((c) => c.type === 'WINGS'));
+
     if (isRecovery) {
       this.lastRecoveryId = pattern.id;
       this.patternsSinceRecovery = 0;
+      this.patternsSinceReward += 1;
+      this.patternsSinceHeart += 1;
+      this.patternsSinceWings += 1;
       this.nextRecoveryThreshold = this.pickRecoveryThreshold();
     } else {
       this.patternsSinceRecovery += 1;
+      this.patternsSinceReward = hasReward ? 0 : this.patternsSinceReward + 1;
+      this.patternsSinceHeart = hasHeart ? 0 : this.patternsSinceHeart + 1;
+      this.patternsSinceWings = hasWings ? 0 : this.patternsSinceWings + 1;
 
       this.recentIds.push(pattern.id);
       if (this.recentIds.length > RECENT_ID_WINDOW) {

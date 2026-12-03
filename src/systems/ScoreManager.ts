@@ -1,25 +1,12 @@
 import { SCORE_CONFIG, STORAGE_KEYS } from '../config/constants';
+import { getBrowserStorage, type StorageLike } from './storage';
 
-export interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
+export type { StorageLike };
 
 export interface FinalScoreResult {
   finalDistance: number;
   bestDistance: number;
   isNewRecord: boolean;
-}
-
-function getBrowserStorage(): StorageLike | null {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage;
-    }
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 export class ScoreManager {
@@ -38,6 +25,13 @@ export class ScoreManager {
       return;
     }
     this.distancePixels += deltaPixels;
+  }
+
+  public setDistanceMetres(metres: number): void {
+    if (this.locked || !Number.isFinite(metres)) {
+      return;
+    }
+    this.distancePixels = Math.max(0, metres) * SCORE_CONFIG.PIXELS_PER_METRE;
   }
 
   public getDistanceMetres(): number {

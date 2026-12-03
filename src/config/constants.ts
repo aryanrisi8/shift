@@ -1,5 +1,11 @@
 export type Dimension = 'BLUE' | 'ORANGE';
 export type HazardDimension = Dimension | 'SHARED';
+export type ActiveBuffType =
+  | 'SHIELD'
+  | 'INVINCIBILITY'
+  | 'MULTIPLIER_2X'
+  | 'WINGS';
+export type CollectibleType = 'HEART' | ActiveBuffType | 'MYSTERY';
 
 export const GAME_CONFIG = {
   WIDTH: 960,
@@ -25,6 +31,7 @@ export const WORLD_CONFIG = {
   GROUND_HEIGHT: 96,
   GROUND_Y: GAME_CONFIG.HEIGHT - 96,
   GROUND_TILE_WIDTH: 64,
+  FALL_DEATH_Y: GAME_CONFIG.HEIGHT + 24,
   SCROLL_SPEED: PLAYER_CONFIG.HORIZONTAL_SPEED,
   PARALLAX_FAR_SPEED_FACTOR: 0.15,
   PARALLAX_MID_SPEED_FACTOR: 0.4,
@@ -63,10 +70,44 @@ export const HAZARD_FORMATIONS = {
 export const SCORE_CONFIG = {
   PIXELS_PER_METRE: 100,
   RESTART_INPUT_DELAY_MS: 200,
+  REVIVE_INPUT_DELAY_MS: 280,
 } as const;
 
 export const STORAGE_KEYS = {
   BEST_DISTANCE: 'shift_best_distance',
+  HEARTS: 'shift_hearts',
+} as const;
+
+export const HEART_CONFIG = {
+  MAX_HEARTS: 3,
+  INITIAL_HEARTS: 0,
+} as const;
+
+export const BUFF_CONFIG = {
+  INVINCIBILITY_DURATION_MS: 6000,
+  REVIVE_INVINCIBILITY_DURATION_MS: 3000,
+  MULTIPLIER_2X_DURATION_MS: 12000,
+  WINGS_RESCUE_TRIGGER_DEPTH_PX: 44,
+  WINGS_RESCUE_CRUISE_OFFSET_Y: 64,
+  WINGS_RESCUE_MIN_GLIDE_MS: 340,
+  WINGS_RESCUE_MAX_MS: 1500,
+  MYSTERY_WEIGHTS: {
+    SHIELD: 0.6,
+    MULTIPLIER_2X: 0.35,
+    INVINCIBILITY: 0.05,
+  },
+} as const;
+
+export const COLLECTIBLE_CONFIG = {
+  SIZE: 30,
+  HITBOX_SIZE: 26,
+  HOVER_AMPLITUDE_PX: 4,
+  HOVER_SPEED_RAD: 0.005,
+  MIN_PATTERNS_BETWEEN_REWARDS: 3,
+  MIN_PATTERNS_BETWEEN_HEARTS: 10,
+  MIN_PATTERNS_BETWEEN_WINGS: 10,
+  SAFE_REACTION_WINDOW_SEC: 1.55,
+  MYSTERY_REACTION_WINDOW_SEC: 1.75,
 } as const;
 
 export const DIMENSION_CONFIG = {
@@ -186,6 +227,16 @@ export const TEXTURE_KEYS = {
   HAZARD_BLUE: 'shift-hazard-blue',
   HAZARD_ORANGE: 'shift-hazard-orange',
   HAZARD_SHARED: 'shift-hazard-shared',
+  COLLECTIBLE_HEART: 'shift-collectible-heart',
+  COLLECTIBLE_SHIELD: 'shift-collectible-shield',
+  COLLECTIBLE_INVINCIBILITY: 'shift-collectible-invincibility',
+  COLLECTIBLE_2X: 'shift-collectible-2x',
+  COLLECTIBLE_WINGS: 'shift-collectible-wings',
+  COLLECTIBLE_MYSTERY: 'shift-collectible-mystery',
+  PLAYER_SHIELD_AURA: 'shift-player-shield-aura',
+  PLAYER_INVINCIBLE_AURA: 'shift-player-invincible-aura',
+  PLAYER_WING_LEFT: 'shift-player-wing-left',
+  PLAYER_WING_RIGHT: 'shift-player-wing-right',
   PARTICLE: 'shift-particle',
 } as const;
 

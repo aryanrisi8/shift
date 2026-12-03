@@ -47,16 +47,16 @@ npm run preview
 
 ---
 
-## Current Implementation Status (Day 3)
+## Current Implementation Status
 
 - Centered responsive `960 × 540` canvas (`Phaser.Scale.FIT`, `Phaser.Scale.CENTER_BOTH`) with aspect ratio preservation and scroll prevention.
 - `DimensionManager` authoritative state (`BLUE` / `ORANGE`), `100ms` switch cooldown, and event notifications.
 - Edge-triggered dimension switching (`Shift` or `E`) working both on the ground and mid-air without resetting player position, velocity, or jump state, plus a `100ms` jump buffer for responsive landings.
 - Distinct `BLUE` (cool navy/cyan orthogonal) and `ORANGE` (warm dark/amber diagonal) visual themes, snappy `80ms` screen/background transitions, and HUD indicator.
-- Data-driven `PatternGenerator` and `ObstacleSpawner` (`120` fairness-verified patterns rebalanced across `JUMP` 30%, `SWITCH` 25%, `COMBINATION` 35%, `RECOVERY` 10%) featuring shared neutral hazards active in both dimensions, five platform elevations (`LOW 60px`, `MID 96px`, `HIGH 136px`, `SKY 180px`, `APEX 224px`), `SHORT`/`MEDIUM`/`LONG` platforms, multi-size spike formations, and same-dimension or cross-dimension platform-mounted hazards.
-
-- Distance-based scoring (`100` world pixels = `1 m`) derived from actual world scroll distance, with persistent `localStorage` best record (`shift_best_distance`).
-- Instant-death collision on active hazards, Game Over overlay (`DISTANCE TRAVELLED`, `BEST DISTANCE`, `NEW RECORD`, `RESTART` button), and clean `GameScene` restart via `Space`, `Enter`, or click.
+- Real ground collision gaps & chasm fall detection (`GroundSegment` chunks with `FALL_DEATH_Y`), plus procedural gap and reward-platform variants.
+- Data-driven `PatternGenerator` and `ObstacleSpawner` (`156` fairness-verified patterns across `JUMP`, `SWITCH`, `COMBINATION`, and `RECOVERY`) featuring shared neutral hazards active in both dimensions, five platform elevations (`LOW 60px`, `MID 96px`, `HIGH 136px`, `SKY 180px`, `APEX 224px`), `SHORT`/`MEDIUM`/`LONG` platforms, multi-size spike formations, cross-dimension platform-mounted hazards, and optional collectible reward platforms.
+- Collectibles & single-slot `BuffManager` (`BuffHud` upper-right status card): `HEART` (persistent extra life, max `3` stored in `shift_hearts`), `SHIELD` (1-hit hazard absorb), `INVINCIBILITY` (6s hazard immunity), `MULTIPLIER_2X` (12s doubled distance score), `WINGS` (rare 1-use automatic ground-gap rescue), and `MYSTERY` (weighted `60%` Shield / `35%` 2X / `5%` Invincibility); collecting a new buff immediately replaces the active buff slot while Hearts remain independent.
+- Distance-based scoring (`100` world pixels = `1 m`) with persistent `localStorage` best record (`shift_best_distance`), interactive Heart revival screen (`REVIVE` with `3s` protection vs `END RUN`), Game Over overlay, and clean `GameScene` restart via `Space`, `Enter`, or click.
 
 ---
 
@@ -66,6 +66,8 @@ npm run preview
 |---|---|
 | `Space` | Jump during gameplay / Restart on Game Over |
 | `Shift` / `E` | Switch between `BLUE` and `ORANGE` dimensions (`100ms` cooldown) |
+| `R` / `Enter` | Revive when Revival prompt is shown (consumes 1 Heart) |
+| `X` / `Esc` | End Run from Revival prompt |
 | `Enter` / `RESTART` | Restart after Game Over |
 
 ---

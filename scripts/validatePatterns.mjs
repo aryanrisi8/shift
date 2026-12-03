@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { evaluatePatternRoutes } from './patternRouteSolver.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
@@ -104,6 +105,8 @@ const {
   PHYSICS_CONFIG,
   DIMENSION_CONFIG,
   SPAWN_CONFIG,
+  WORLD_CONFIG,
+  COLLECTIBLE_CONFIG,
   PLATFORM_WIDTHS,
   PLATFORM_ELEVATIONS,
   HAZARD_FORMATIONS,
@@ -112,7 +115,7 @@ const {
 
 const G = PHYSICS_CONFIG.GRAVITY_Y;
 const V0 = Math.abs(PLAYER_CONFIG.JUMP_VELOCITY);
-const VX = PLAYER_CONFIG.HORIZONTAL_SPEED;
+const VX = WORLD_CONFIG.SCROLL_SPEED;
 const PLAYER_W = PLAYER_CONFIG.WIDTH;
 const PLAYER_H = PLAYER_CONFIG.HEIGHT;
 const PLATFORM_H = DIMENSION_CONFIG.PLATFORM_HEIGHT;
@@ -137,6 +140,7 @@ function maxPlatformReach(dy) {
 }
 
 const MAX_GROUND_SPIKE_HITBOX = maxGroundJumpHitboxWidth(HAZARD_HIT_H);
+const MAX_SINGLE_JUMP_GAP = Math.floor(VX * ((2 * V0) / G) - PLAYER_W - 12);
 
 // 0. Verify DimensionHazard runtime behaviour for SHARED, BLUE, and ORANGE
 {
@@ -185,6 +189,17 @@ const stats = {
   sameDimPlatformHazards: 0,
   crossDimPlatformHazards: 0,
   sharedPlatformHazards: 0,
+  gapPatterns: 0,
+  totalGaps: 0,
+  rewardPatterns: 0,
+  collectibleCounts: {
+    HEART: 0,
+    SHIELD: 0,
+    INVINCIBILITY: 0,
+    MULTIPLIER_2X: 0,
+    WINGS: 0,
+    MYSTERY: 0,
+  },
 };
 
 const elevationLookup = new Map(
@@ -257,10 +272,23 @@ function canTraverseSingleDimensionWithoutSwitching(pat, dim) {
     }
   }
 
+  for (const g of pat.gaps ?? []) {
+    if (
+      g.width > MAX_SINGLE_JUMP_GAP &&
+      !isPitBridgedByPlatforms(dimPlatforms, { start: g.offsetX, end: g.offsetX + g.width })
+    ) {
+      return false;
+    }
+  }
+
   return true;
 }
 
 function canBypassOnGroundBySwitchingAlone(pat) {
+  if ((pat.gaps ?? []).length > 0) {
+    return false;
+  }
+
   const groundHazards = pat.hazards
     .filter((h) => h.platformIndex === undefined)
     .map((h) => {
@@ -306,6 +334,8 @@ for (const pat of OBSTACLE_PATTERNS) {
       h.formation ?? 'SINGLE',
       h.platformIndex ?? null,
     ]),
+    g: (pat.gaps ?? []).map((g) => [g.offsetX, g.width]),
+    c: (pat.collectibles ?? []).map((c) => [c.offsetX, c.heightAboveSurface, c.type, c.platformIndex ?? null]),
   });
   if (signatures.has(sig)) errors.push(`Duplicate pattern geometry: ${pat.id}`);
   signatures.add(sig);
@@ -520,6 +550,124 @@ for (const pat of OBSTACLE_PATTERNS) {
     }
   }
 
+  // 3b. Ground gap physics, spacing & hazard interaction checks
+  const patGaps = [...(pat.gaps ?? [])].sort((a, b) => a.offsetX - b.offsetX);
+  if (patGaps.length > 0) {
+    stats.gapPatterns++;
+    stats.totalGaps += patGaps.length;
+  }
+  for (let i = 0; i < patGaps.length; i++) {
+    const gap = patGaps[i];
+    const gapEnd = gap.offsetX + gap.width;
+    if (gap.width < 64) {
+      errors.push(`[${pat.id}] Gap ${i} too narrow (${gap.width}px)`);
+    }
+    if (gap.offsetX < 24 || gapEnd > pat.width - 24) {
+      errors.push(`[${pat.id}] Gap ${i} [${gap.offsetX}, ${gapEnd}] violates 24px pattern margins [0, ${pat.width}]`);
+    }
+    if (i > 0) {
+      const prevGap = patGaps[i - 1];
+      const prevEnd = prevGap.offsetX + prevGap.width;
+      const groundRunway = gap.offsetX - prevEnd;
+      if (groundRunway < 120) {
+        errors.push(`[${pat.id}] Ground runway between gaps ${i - 1}&${i} too short (${groundRunway}px)`);
+      }
+    }
+    const crossable =
+      gap.width <= MAX_SINGLE_JUMP_GAP ||
+      isPitBridgedByPlatforms(pat.platforms, { start: gap.offsetX, end: gapEnd });
+    if (!crossable) {
+      errors.push(`[${pat.id}] Gap ${i} (width=${gap.width}px) is neither single-jump crossable nor platform-bridged`);
+    }
+    for (const h of groundHazards) {
+      if (h.end > gap.offsetX - 24 && h.start < gapEnd + 24) {
+        errors.push(`[${pat.id}] Ground hazard ${h.index} encroaches on gap ${i}`);
+      }
+    }
+  }
+
+  // 3c. Collectible placement bounds, hazard safety & speed-scaled reaction window
+  const patCollectibles = pat.collectibles ?? [];
+  if (patCollectibles.length > 0) {
+    stats.rewardPatterns++;
+  }
+  const minBuffReactionPx = VX * COLLECTIBLE_CONFIG.SAFE_REACTION_WINDOW_SEC;
+  const minMysteryReactionPx = VX * COLLECTIBLE_CONFIG.MYSTERY_REACTION_WINDOW_SEC;
+
+  for (let i = 0; i < patCollectibles.length; i++) {
+    const c = patCollectibles[i];
+    stats.collectibleCounts[c.type]++;
+    if (c.heightAboveSurface < 20 || c.heightAboveSurface > MAX_JUMP_APEX + 16) {
+      errors.push(`[${pat.id}] Collectible ${i} height (${c.heightAboveSurface}px) unreachable`);
+    }
+
+    let worldCx = c.offsetX;
+    let worldCyFromGround = c.heightAboveSurface;
+    let host = null;
+
+    if (c.platformIndex !== undefined) {
+      host = pat.platforms[c.platformIndex];
+      if (!host) {
+        errors.push(`[${pat.id}] Collectible ${i} invalid platformIndex ${c.platformIndex}`);
+        continue;
+      } else if (c.offsetX < 12 || c.offsetX > host.width - 12) {
+        errors.push(`[${pat.id}] Collectible ${i} offsetX (${c.offsetX}) outside host platform [0, ${host.width}]`);
+      }
+      worldCx = host.offsetX + c.offsetX;
+      worldCyFromGround = host.topOffsetFromGround + c.heightAboveSurface;
+    } else if (c.offsetX < 16 || c.offsetX > pat.width - 16) {
+      errors.push(`[${pat.id}] Ground collectible ${i} out of bounds [0, ${pat.width}]`);
+    }
+
+    // Never place collectible overlapping or dangerously close to any hazard hitbox
+    const colHalf = COLLECTIBLE_CONFIG.HITBOX_SIZE / 2;
+    for (let hIdx = 0; hIdx < pat.hazards.length; hIdx++) {
+      const h = pat.hazards[hIdx];
+      const hw = HAZARD_FORMATIONS[h.formation ?? 'SINGLE'];
+      const hHost = h.platformIndex !== undefined ? pat.platforms[h.platformIndex] : null;
+      const hLeft = (hHost ? hHost.offsetX : 0) + h.offsetX + HAZARD_INSET_X - 12;
+      const hRight = (hHost ? hHost.offsetX : 0) + h.offsetX + hw - HAZARD_INSET_X + 12;
+      const hBottom = hHost ? hHost.topOffsetFromGround : h.bottomOffsetFromGround;
+      const hTop = hBottom + HAZARD_HIT_H + 12;
+
+      if (
+        worldCx + colHalf > hLeft &&
+        worldCx - colHalf < hRight &&
+        worldCyFromGround + colHalf > hBottom &&
+        worldCyFromGround - colHalf < hTop
+      ) {
+        errors.push(`[${pat.id}] Collectible ${i} overlaps or sits dangerously close to hazard ${hIdx}`);
+      }
+    }
+
+    // Calculate reaction runway from pickup point using dynamic scroll speed
+    const requiredReactionPx =
+      c.type === 'MYSTERY' ? minMysteryReactionPx : minBuffReactionPx;
+    const crossPatternRunwayPx = pat.width - worldCx + SPAWN_CONFIG.MIN_PATTERN_GAP_PX + 20;
+    if (crossPatternRunwayPx < requiredReactionPx) {
+      errors.push(
+        `[${pat.id}] Collectible ${i} (${c.type}) reaction runway ${Math.round(crossPatternRunwayPx)}px < required ${Math.round(requiredReactionPx)}px (${requiredReactionPx / VX}s @ ${VX}px/s)`
+      );
+    }
+
+    // No intra-pattern hazard/gap threat after collectible before safe reaction window expires
+    const dropAnchorX = host ? host.offsetX + host.width : worldCx;
+    for (const gh of groundHazards) {
+      const beneathAlreadyClearedHost = host && gh.end <= host.offsetX + host.width + 24;
+      if (!beneathAlreadyClearedHost && gh.end > worldCx && gh.start < worldCx + requiredReactionPx) {
+        errors.push(`[${pat.id}] Collectible ${i} has ground hazard ${gh.index} inside reaction window`);
+      }
+    }
+    for (let gIdx = 0; gIdx < patGaps.length; gIdx++) {
+      const gap = patGaps[gIdx];
+      const gapEnd = gap.offsetX + gap.width;
+      const beneathHost = host && gapEnd <= host.offsetX + host.width + 32;
+      if (!beneathHost && gapEnd > dropAnchorX - 12 && gap.offsetX < worldCx + requiredReactionPx) {
+        errors.push(`[${pat.id}] Collectible ${i} drop landing hits ground gap ${gIdx}`);
+      }
+    }
+  }
+
   // 4. Behavioural category validation (verify patterns genuinely enforce their category!)
   if (pat.category === 'RECOVERY') {
     if (pat.hazards.length > 0) {
@@ -554,6 +702,32 @@ for (const pat of OBSTACLE_PATTERNS) {
       errors.push(`[${pat.id}] COMBINATION pattern is passable in BOTH fixed dimensions without switching`);
     }
   }
+
+  // 5. Complete sequence physics route validation (compositional startX=-75, grounded exit <= width+165)
+  const routeOptsExact = {
+    startX: -75,
+    exitMarginX: 165,
+    requireGroundedBeforeX: pat.width + 165,
+  };
+  const routeExact = evaluatePatternRoutes(pat, constants, routeOptsExact);
+  if (!routeExact.passable) {
+    errors.push(
+      `[${pat.id}] Unreachable or unsafe exit from x=-75 under exact physics (BLUE:${routeExact.fromBlue.passable}@${routeExact.fromBlue.failedAtX}, ORANGE:${routeExact.fromOrange.passable}@${routeExact.fromOrange.failedAtX})`
+    );
+  } else {
+    const routeFair = evaluatePatternRoutes(pat, constants, {
+      ...routeOptsExact,
+      hazardMarginPx: 5,
+      extraCooldownMs: 45,
+      minDwellSteps: 3,
+      edgeMarginPx: 6,
+    });
+    if (!routeFair.passable) {
+      errors.push(
+        `[${pat.id}] Tight/unfair route fails 5px/45ms fairness margin from x=-75 (BLUE:${routeFair.fromBlue.passable}@${routeFair.fromBlue.failedAtX}, ORANGE:${routeFair.fromOrange.passable}@${routeFair.fromOrange.failedAtX})`
+      );
+    }
+  }
 }
 
 for (const [cat, count] of Object.entries(stats.categoryCounts)) {
@@ -572,12 +746,43 @@ for (const seed of seeds) {
   let maxSameCatStreak = 1;
   let curCatStreak = 1;
   let boundaryGapViolations = 0;
+  let gapPatternEncounters = 0;
+  let rewardPatternEncounters = 0;
+  const collectibleEncounters = {
+    HEART: 0,
+    SHIELD: 0,
+    INVINCIBILITY: 0,
+    MULTIPLIER_2X: 0,
+    WINGS: 0,
+    MYSTERY: 0,
+  };
+  let lastRewardIdx = -Infinity;
+  let lastHeartIdx = -Infinity;
+  let minRewardGap = Infinity;
+  let minHeartGap = Infinity;
   let prev = null;
 
   for (let i = 0; i < 2000; i++) {
     const pat = gen.nextPattern();
     seen.add(pat.id);
     encounterCounts[pat.category]++;
+    if ((pat.gaps ?? []).length > 0) gapPatternEncounters++;
+    if ((pat.collectibles ?? []).length > 0) {
+      rewardPatternEncounters++;
+      if (Number.isFinite(lastRewardIdx)) {
+        minRewardGap = Math.min(minRewardGap, i - lastRewardIdx - 1);
+      }
+      lastRewardIdx = i;
+      for (const c of pat.collectibles) {
+        collectibleEncounters[c.type]++;
+        if (c.type === 'HEART') {
+          if (Number.isFinite(lastHeartIdx)) {
+            minHeartGap = Math.min(minHeartGap, i - lastHeartIdx - 1);
+          }
+          lastHeartIdx = i;
+        }
+      }
+    }
     if (prev) {
       if (pat.id === prev.id) consecutiveSameId++;
       if (pat.intensity === 'HIGH' && prev.intensity === 'HIGH') consecutiveHigh++;
@@ -599,16 +804,40 @@ for (const seed of seeds) {
     prev = pat;
   }
 
+  const ordinaryBuffsTotal =
+    collectibleEncounters.SHIELD +
+    collectibleEncounters.INVINCIBILITY +
+    collectibleEncounters.MULTIPLIER_2X +
+    collectibleEncounters.WINGS +
+    collectibleEncounters.MYSTERY;
+  const wingsSharePct =
+    ordinaryBuffsTotal > 0
+      ? Number(((collectibleEncounters.WINGS / ordinaryBuffsTotal) * 100).toFixed(1))
+      : 0;
+
   simResults[seed] = {
     uniqueUsed: seen.size,
     consecutiveSameId,
     consecutiveHigh,
     maxSameCatStreak,
     boundaryGapViolations,
+    gapPatternPct: Number(((gapPatternEncounters / 2000) * 100).toFixed(1)),
+    rewardPatternPct: Number(((rewardPatternEncounters / 2000) * 100).toFixed(1)),
+    minRewardGap,
+    minHeartGap,
+    wingsShareOfBuffsPct: wingsSharePct,
+    collectibleEncounters,
     encounterPct: Object.fromEntries(
       Object.entries(encounterCounts).map(([k, v]) => [k, Number(((v / 2000) * 100).toFixed(1))])
     ),
   };
+
+  if (minRewardGap < COLLECTIBLE_CONFIG.MIN_PATTERNS_BETWEEN_REWARDS) {
+    errors.push(`Seed ${seed} violated reward spacing (${minRewardGap})`);
+  }
+  if (Number.isFinite(minHeartGap) && minHeartGap < COLLECTIBLE_CONFIG.MIN_PATTERNS_BETWEEN_HEARTS) {
+    errors.push(`Seed ${seed} violated heart spacing (${minHeartGap})`);
+  }
 
   if (consecutiveSameId > 0 || consecutiveHigh > 0 || boundaryGapViolations > 0) {
     errors.push(`Seed ${seed} failed sequence invariants`);
